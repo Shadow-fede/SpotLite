@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<menu xmlns:android="http://schemas.android.com/apk/res/android">
+    <item
+        android:id="@+id/nav_item_player"
+        android:icon="@drawable/ic_music"
+        android:title="@string/nav_player" />
+    <item
+        android:id="@+id/nav_item_playlists"
+        android:icon="@drawable/ic_playlist"
+        android:title="@string/nav_playlists" />
+    <item
+        android:id="@+id/nav_item_search"
+        android:icon="@drawable/ic_search"
+        android:title="@string/nav_search" />
+    <item
+        android:id="@+id/nav_item_wrapped"
+        android:icon="@drawable/ic_wrapped"
+        android:title="@string/nav_wrapped" />
+    <item
+        android:id="@+id/nav_item_settings"
+        android:icon="@drawable/ic_settings"
+        android:title="@string/nav_settings" />
+</menu>

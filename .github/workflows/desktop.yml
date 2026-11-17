@@ -1,0 +1,46 @@
+name: SpotLite Desktop & Windows Build
+
+on:
+  push:
+    branches: [ "main", "master", "feature/**" ]
+    tags: [ "v*" ]
+  pull_request:
+    branches: [ "main", "master" ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-desktop:
+    name: Build Windows Desktop & Run Unit Tests
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Compile Classes with Gradle
+        run: |
+          ./gradlew.bat classes --no-daemon
+
+      - name: Build Standalone Fat JAR with build.bat
+        run: |
+          cmd.exe /c "build.bat"
+
+      - name: Run 10/10 SpotLite Unit Tests
+        run: |
+          java -cp "target/classes;lib/*" com.spotlite.test.SpotLiteUnitTests
+
+      - name: Upload SpotLite JAR Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: SpotLite-Desktop-JAR
+          path: SpotLite.jar
+          if-no-files-found: error

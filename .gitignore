@@ -1,0 +1,39 @@
+# Credentials & Secrets (Mai versionare credenziali private)
+credentials.json
+*.key
+*.token
+oauth_token.json
+
+# Build outputs
+/build/
+/target/
+/out/
+*.class
+*.apk
+SpotLite.jar
+*.dex
+
+# Gradle & Android
+.gradle/
+local.properties
+/captures
+.externalNativeBuild
+.cxx
+
+# IDE & Editor
+*.iml
+.idea/caches/
+.idea/libraries/
+.idea/modules.xml
+.idea/workspace.xml
+.idea/navEditor.xml
+.idea/assetWizardSettings.xml
+.idea/shelf/
+
+# Logs & Cache
+logs/
+cache/
+*.log
+*.lck
+.DS_Store
+Thumbs.db

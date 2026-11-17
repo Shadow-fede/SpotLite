@@ -1,0 +1,59 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Configuration status="WARN">
+    <Properties>
+        <Property name="logDir">${sys:spotlite.log.dir:-logs}</Property>
+        <Property name="consolePattern">%d{yyyy-MM-dd HH:mm:ss.SSS} [%t] %-5level %logger{1.} - %msg%n</Property>
+        <Property name="filePattern">%d{yyyy-MM-dd HH:mm:ss.SSS} [%t] %-5level %logger{36} - %msg%n</Property>
+    </Properties>
+
+    <Appenders>
+        <!-- Appender Console per output CLI / terminale -->
+        <Console name="Console" target="SYSTEM_OUT">
+            <PatternLayout pattern="${consolePattern}"/>
+        </Console>
+
+        <!-- Appender File per tracciamento dettagliato di tutte le richieste -->
+        <RollingFile name="RequestsFile"
+                     fileName="${logDir}/spotlite-requests.log"
+                     filePattern="${logDir}/spotlite-requests-%d{yyyy-MM-dd}-%i.log.gz">
+            <PatternLayout pattern="${filePattern}"/>
+            <Policies>
+                <TimeBasedTriggeringPolicy interval="1" modulate="true"/>
+                <SizeBasedTriggeringPolicy size="10MB"/>
+            </Policies>
+            <DefaultRolloverStrategy max="10"/>
+        </RollingFile>
+    </Appenders>
+
+    <Loggers>
+        <!-- Tracciamento dettagliato di tutte le richieste Spotify API (GET, POST, PUT, DELETE, token, retry) -->
+        <Logger name="com.spotlite.api.SpotifyApiClient" level="DEBUG" additivity="false">
+            <AppenderRef ref="Console"/>
+            <AppenderRef ref="RequestsFile"/>
+        </Logger>
+
+        <!-- Tracciamento richieste interne ed engine Spotify (HTTP server, comandi player, discovery) -->
+        <Logger name="com.spotlite.engine.SpotifyEngine" level="DEBUG" additivity="false">
+            <AppenderRef ref="Console"/>
+            <AppenderRef ref="RequestsFile"/>
+        </Logger>
+
+        <!-- Tracciamento del motore di riproduzione in background -->
+        <Logger name="com.spotlite.audio.BackgroundPlayerEngine" level="INFO" additivity="false">
+            <AppenderRef ref="Console"/>
+            <AppenderRef ref="RequestsFile"/>
+        </Logger>
+
+        <!-- Tracciamento interfaccia grafica -->
+        <Logger name="com.spotlite.gui.SpotLiteGuiApp" level="INFO" additivity="false">
+            <AppenderRef ref="Console"/>
+            <AppenderRef ref="RequestsFile"/>
+        </Logger>
+
+        <!-- Logger Root per l'intera applicazione SpotLite -->
+        <Root level="INFO">
+            <AppenderRef ref="Console"/>
+            <AppenderRef ref="RequestsFile"/>
+        </Root>
+    </Loggers>
+</Configuration>

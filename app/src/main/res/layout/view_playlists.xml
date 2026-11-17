@@ -1,0 +1,156 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:orientation="vertical"
+    android:padding="16dp">
+
+    <!-- CONTAINER 1: Lista Playlist (Master View) -->
+    <LinearLayout
+        android:id="@+id/layoutPlaylistsMaster"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:visibility="visible">
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="Le Tue Playlist"
+            android:textColor="@color/text_white"
+            android:textSize="22sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:text="Filtraggio rigoroso owner.id • Tocca per visualizzare i brani"
+            android:textColor="@color/text_gray"
+            android:textSize="12sp" />
+
+        <!-- Collaborative Filter Switch -->
+        <androidx.appcompat.widget.SwitchCompat
+            android:id="@+id/switchCollaborative"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:text="Includi playlist collaborative"
+            android:textColor="@color/text_white"
+            android:thumbTint="@color/spotify_green"
+            app:trackTint="@color/spotify_elevated" />
+
+        <ProgressBar
+            android:id="@+id/pbPlaylists"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="center_horizontal"
+            android:layout_marginTop="24dp"
+            android:indeterminateTint="@color/spotify_green"
+            android:visibility="gone" />
+
+        <TextView
+            android:id="@+id/tvPlaylistsEmpty"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="32dp"
+            android:gravity="center"
+            android:text="Nessuna playlist trovata o accesso non effettuato.\nVai in Impostazioni per autenticarti con Spotify."
+            android:textColor="@color/text_gray"
+            android:textSize="14sp" />
+
+        <androidx.recyclerview.widget.RecyclerView
+            android:id="@+id/rvPlaylists"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:nestedScrollingEnabled="false" />
+    </LinearLayout>
+
+    <!-- CONTAINER 2: Dettaglio Playlist con visualizzazione brani interni -->
+    <LinearLayout
+        android:id="@+id/layoutPlaylistDetail"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:visibility="gone">
+
+        <!-- Header con pulsante Indietro e titolo -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:gravity="center_vertical"
+            android:layout_marginBottom="12dp">
+
+            <Button
+                android:id="@+id/btnBackToPlaylists"
+                android:layout_width="wrap_content"
+                android:layout_height="36dp"
+                android:text="← Playlist"
+                android:textColor="@color/spotify_green"
+                android:background="@drawable/badge_connected"
+                android:paddingHorizontal="12dp"
+                android:textSize="13sp" />
+
+            <TextView
+                android:id="@+id/tvDetailPlaylistTitle"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:layout_marginStart="12dp"
+                android:text="Nome Playlist"
+                android:textColor="@color/text_white"
+                android:textSize="18sp"
+                android:textStyle="bold"
+                android:singleLine="true"
+                android:ellipsize="end" />
+        </LinearLayout>
+
+        <TextView
+            android:id="@+id/tvDetailPlaylistInfo"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Caricamento brani..."
+            android:textColor="@color/text_gray"
+            android:textSize="12sp"
+            android:layout_marginBottom="12dp" />
+
+        <Button
+            android:id="@+id/btnPlayAllPlaylist"
+            android:layout_width="match_parent"
+            android:layout_height="44dp"
+            android:background="@drawable/btn_spotify_green"
+            android:text="▶ Riproduci Tutti i Brani"
+            android:textColor="@color/spotify_dark"
+            android:textSize="14sp"
+            android:textStyle="bold"
+            android:layout_marginBottom="16dp" />
+
+        <ProgressBar
+            android:id="@+id/pbPlaylistTracks"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="center_horizontal"
+            android:indeterminateTint="@color/spotify_green"
+            android:visibility="gone" />
+
+        <TextView
+            android:id="@+id/tvPlaylistTracksEmpty"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="20dp"
+            android:gravity="center"
+            android:text="Nessun brano trovato in questa playlist."
+            android:textColor="@color/text_gray"
+            android:visibility="gone" />
+
+        <androidx.recyclerview.widget.RecyclerView
+            android:id="@+id/rvPlaylistTracks"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:nestedScrollingEnabled="false" />
+    </LinearLayout>
+
+</LinearLayout>
