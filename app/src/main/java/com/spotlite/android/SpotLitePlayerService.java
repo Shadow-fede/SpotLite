@@ -40,6 +40,7 @@ public class SpotLitePlayerService extends Service {
         void onPlaybackStateChanged(boolean isPlaying);
         void onProgress(int currentMs, int totalMs);
         void onWrappedScrobbleEligible();
+        void onTrackCompleted();
     }
 
     private final IBinder binder = new LocalBinder();
@@ -93,6 +94,9 @@ public class SpotLitePlayerService extends Service {
             isPrepared = false;
             setPlaying(false);
             checkAndRegisterWrappedScrobble();
+            if (listener != null) {
+                listener.onTrackCompleted();
+            }
         });
         mediaPlayer.setOnErrorListener((mp, what, extra) -> {
             Log.e(TAG, "MediaPlayer errore: what=" + what + ", extra=" + extra);
@@ -273,6 +277,9 @@ public class SpotLitePlayerService extends Service {
                 isPrepared = false;
                 setPlaying(false);
                 checkAndRegisterWrappedScrobble();
+                if (listener != null) {
+                    listener.onTrackCompleted();
+                }
             });
             mediaPlayer.setOnErrorListener((mp, what, extra) -> {
                 Log.e(TAG, "MediaPlayer errore stream: what=" + what + ", extra=" + extra);

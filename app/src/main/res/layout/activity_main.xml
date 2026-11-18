@@ -110,12 +110,13 @@
         app:menu="@menu/bottom_nav_menu"
         app:layout_constraintBottom_toBottomOf="parent" />
 
-    <!-- Embedded Invisible Web Player for Direct Local Audio Output -->
+    <!-- Embedded Web Player for Direct Local Audio Output (Visible with micro-alpha to prevent Chromium throttling) -->
     <WebView
         android:id="@+id/playerWebView"
         android:layout_width="1dp"
         android:layout_height="1dp"
-        android:visibility="invisible"
+        android:alpha="0.001"
+        android:visibility="visible"
         app:layout_constraintBottom_toBottomOf="parent"
         app:layout_constraintStart_toStartOf="parent" />
 

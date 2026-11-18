@@ -15,7 +15,9 @@ import android.util.Log;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
+import android.webkit.ConsoleMessage;
 import android.webkit.JavascriptInterface;
+import android.webkit.PermissionRequest;
 import android.webkit.WebChromeClient;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
@@ -341,6 +343,9 @@ public class MainActivity extends AppCompatActivity implements SpotLitePlayerSer
         s.setDomStorageEnabled(true);
         s.setDatabaseEnabled(true);
         s.setMediaPlaybackRequiresUserGesture(false);
+        s.setJavaScriptCanOpenWindowsAutomatically(true);
+        s.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
+        s.setUserAgentString("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36");
 
         playerWebView.addJavascriptInterface(new Object() {
             @JavascriptInterface
@@ -382,6 +387,9 @@ public class MainActivity extends AppCompatActivity implements SpotLitePlayerSer
             @JavascriptInterface
             public void onPlayerError(String error) {
                 Log.w(TAG, "[WEB PLAYER SDK] Errore: " + error);
+                if (error != null && error.contains("account")) {
+                    isWebPlayerReady = false;
+                }
             }
 
             @JavascriptInterface
@@ -390,7 +398,26 @@ public class MainActivity extends AppCompatActivity implements SpotLitePlayerSer
             }
         }, "SpotLiteBridge");
 
-        playerWebView.setWebChromeClient(new WebChromeClient());
+        playerWebView.setWebChromeClient(new WebChromeClient() {
+            @Override
+            public void onPermissionRequest(final PermissionRequest request) {
+                runOnUiThread(() -> {
+                    for (String resource : request.getResources()) {
+                        if (PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID.equals(resource)) {
+                            request.grant(new String[]{PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID});
+                            return;
+                        }
+                    }
+                    request.grant(request.getResources());
+                });
+            }
+
+            @Override
+            public boolean onConsoleMessage(ConsoleMessage consoleMessage) {
+                Log.d(TAG, "[WEB PLAYER CONSOLE] " + consoleMessage.message() + " (" + consoleMessage.sourceId() + ":" + consoleMessage.lineNumber() + ")");
+                return true;
+            }
+        });
         playerWebView.setWebViewClient(new WebViewClient());
 
         if (apiClient.isAuthenticated()) {
@@ -470,7 +497,7 @@ public class MainActivity extends AppCompatActivity implements SpotLitePlayerSer
                 + "</script>"
                 + "<script src='https://sdk.scdn.co/spotify-player.js'></script>"
                 + "</body></html>";
-        playerWebView.loadDataWithBaseURL("https://sdk.scdn.co", html, "text/html", "UTF-8", null);
+        playerWebView.loadDataWithBaseURL("https://sdk.scdn.co", html, "text/html", "UTF-8", "https://sdk.scdn.co");
     }
 
     private void setupNavigation() {
@@ -643,13 +670,19 @@ public class MainActivity extends AppCompatActivity implements SpotLitePlayerSer
     }
 
     private void playFallbackAudioStream(AndroidSpotifyClient.SpotifyTrack track) {
-        AudioStreamResolver.resolveStreamUrl(track.name(), track.artist(), track.previewUrl(), streamUrl -> {
+        AudioStreamResolver.resolveStreamUrl(track.name(), track.artist(), track.previewUrl(), audio -> {
             runOnUiThread(() -> {
-                if (streamUrl != null && !streamUrl.isBlank()) {
+                if (audio != null && audio.url() != null && !audio.url().isBlank()) {
                     if (playerService != null) {
-                        playerService.playAudioStream(streamUrl);
+                        playerService.playAudioStream(audio.url());
                     }
-                    Log.i(TAG, "[AUDIO LOCALE] Stream in esecuzione per " + track.name() + ": " + streamUrl);
+                    if (audio.isFullLength()) {
+                        Log.i(TAG, "[AUDIO LOCALE] Stream COMPLETO (" + audio.source() + ") per " + track.name());
+                        Toast.makeText(MainActivity.this, "▶ Riproduzione completa: " + track.name(), Toast.LENGTH_SHORT).show();
+                    } else {
+                        Log.w(TAG, "[AUDIO LOCALE] Stream anteprima (" + audio.source() + ") per " + track.name());
+                        Toast.makeText(MainActivity.this, "ℹ️ Riproduzione anteprima 30s (" + audio.source() + ")", Toast.LENGTH_SHORT).show();
+                    }
                 } else {
                     Log.w(TAG, "[AUDIO LOCALE] Stream non disponibile per: " + track.name());
                     Toast.makeText(MainActivity.this, "Stream audio non disponibile per questa traccia", Toast.LENGTH_SHORT).show();
@@ -1162,6 +1195,20 @@ public class MainActivity extends AppCompatActivity implements SpotLitePlayerSer
             tvWrappedBadge.setText("✨ SPOTIFY WRAPPED: ASCOLTO REGISTRATO SUI SERVER (≥30s)");
             tvWrappedBadge.setTextColor(getColor(R.color.spotify_green));
             updateWrappedUi();
+        });
+    }
+
+    @Override
+    public void onTrackCompleted() {
+        runOnUiThread(() -> {
+            Log.i(TAG, "Brano terminato: avanzamento traccia automatico");
+            if (!activeQueue.isEmpty()) {
+                if (isRepeat) {
+                    startTrackPlayback(activeQueue.get(activeQueueIndex));
+                } else {
+                    playNextTrack();
+                }
+            }
         });
     }
 
