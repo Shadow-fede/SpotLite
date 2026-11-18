@@ -134,6 +134,10 @@ public class MainActivity extends AppCompatActivity implements SpotLitePlayerSer
     private boolean isRepeat = false;
     private int currentProgressMs = 0;
     private int totalDurationMs = 180000;
+    private boolean isUserSeeking = false;
+    private long lastSeekTimestamp = 0;
+    private String currentTrackTitle = "";
+    private String currentTrackArtist = "";
     private String activeDeviceId = "";
     private String activeDeviceName = "SpotLite Android";
 
@@ -376,10 +380,38 @@ public class MainActivity extends AppCompatActivity implements SpotLitePlayerSer
 
             @JavascriptInterface
             public void onPlaybackStateChanged(boolean isPlaying, String title, String artist, String album, long durationMs) {
+                onPlaybackStateChanged(isPlaying, title, artist, album, durationMs, -1);
+            }
+
+            @JavascriptInterface
+            public void onPlaybackStateChanged(boolean isPlaying, String title, String artist, String album, long durationMs, long positionMs) {
                 runOnUiThread(() -> {
                     setPlayingState(isPlaying);
                     if (title != null && !title.isBlank()) {
-                        updateNowPlayingTrack(title, artist, album, durationMs);
+                        boolean isNewTrack = !title.equalsIgnoreCase(currentTrackTitle) || !artist.equalsIgnoreCase(currentTrackArtist);
+                        if (isNewTrack) {
+                            updateNowPlayingTrack(title, artist, album, durationMs);
+                            if (positionMs > 0) {
+                                currentProgressMs = (int) positionMs;
+                                tvCurrentTime.setText(formatTime(currentProgressMs));
+                                int progress = (int) ((currentProgressMs / (double) Math.max(1, totalDurationMs)) * 1000);
+                                seekBarProgress.setProgress(progress);
+                            }
+                        } else {
+                            if (durationMs > 0) {
+                                totalDurationMs = (int) durationMs;
+                                tvTotalDuration.setText(formatTime(totalDurationMs));
+                            }
+                            long now = System.currentTimeMillis();
+                            if (!isUserSeeking && (now - lastSeekTimestamp >= 1200)) {
+                                if (positionMs >= 0) {
+                                    currentProgressMs = (int) positionMs;
+                                    tvCurrentTime.setText(formatTime(currentProgressMs));
+                                    int progress = (int) ((currentProgressMs / (double) Math.max(1, totalDurationMs)) * 1000);
+                                    seekBarProgress.setProgress(progress);
+                                }
+                            }
+                        }
                     }
                 });
             }
@@ -495,8 +527,9 @@ public class MainActivity extends AppCompatActivity implements SpotLitePlayerSer
                 + "        }"
                 + "        var art = tr.artists ? tr.artists.map(function(a){ return a.name; }).join(', ') : '';"
                 + "        var alb = tr.album ? tr.album.name : '';"
+                + "        var pos = (typeof s.position === 'number') ? s.position : -1;"
                 + "        if (window.SpotLiteBridge) {"
-                + "            window.SpotLiteBridge.onPlaybackStateChanged(!s.paused, tr.name, art, alb, tr.duration_ms || 0);"
+                + "            window.SpotLiteBridge.onPlaybackStateChanged(!s.paused, tr.name, art, alb, tr.duration_ms || 0, pos);"
                 + "        }"
                 + "    });"
                 + "    spotifyPlayer.addListener('initialization_error', function(e) {"
@@ -582,18 +615,31 @@ public class MainActivity extends AppCompatActivity implements SpotLitePlayerSer
             public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
                 if (fromUser) {
                     int targetMs = (int) ((progress / 1000.0) * totalDurationMs);
+                    currentProgressMs = targetMs;
                     tvCurrentTime.setText(formatTime(targetMs));
                 }
             }
 
-            @Override public void onStartTrackingTouch(SeekBar seekBar) {}
+            @Override
+            public void onStartTrackingTouch(SeekBar seekBar) {
+                isUserSeeking = true;
+            }
 
             @Override
             public void onStopTrackingTouch(SeekBar seekBar) {
                 int targetMs = (int) ((seekBar.getProgress() / 1000.0) * totalDurationMs);
                 currentProgressMs = targetMs;
+                lastSeekTimestamp = System.currentTimeMillis();
+                isUserSeeking = false;
+
+                tvCurrentTime.setText(formatTime(targetMs));
+                seekBar.setProgress(seekBar.getProgress());
+
                 if (playerService != null) {
                     playerService.seekTo(targetMs);
+                }
+                if (playerWebView != null && isWebPlayerReady) {
+                    playerWebView.evaluateJavascript("if (window.spotifyPlayer) { window.spotifyPlayer.seek(" + targetMs + "); }", null);
                 }
                 if (apiClient.isAuthenticated()) {
                     apiClient.seek(targetMs, activeDeviceId, dummyCallback());
@@ -681,6 +727,8 @@ public class MainActivity extends AppCompatActivity implements SpotLitePlayerSer
      */
     private void startTrackPlayback(AndroidSpotifyClient.SpotifyTrack track) {
         if (track == null) return;
+        this.currentTrackTitle = "";
+        this.currentTrackArtist = "";
 
         // Assicura che la traccia sia presente nella coda attiva e sincronizza l'indice
         int currIdx = findTrackIndexInQueue(track);
@@ -1062,7 +1110,19 @@ public class MainActivity extends AppCompatActivity implements SpotLitePlayerSer
             @Override
             public void run() {
                 if (isPlaying) {
-                    if (playerService != null && playerService.getCurrentPosition() > 0) {
+                    long now = System.currentTimeMillis();
+                    if (isUserSeeking) {
+                        progressHandler.postDelayed(this, 500);
+                        return;
+                    }
+
+                    boolean inSeekGrace = (now - lastSeekTimestamp < 1500);
+                    if (inSeekGrace) {
+                        currentProgressMs += 500;
+                        if (currentProgressMs > totalDurationMs) {
+                            currentProgressMs = totalDurationMs;
+                        }
+                    } else if (playerService != null && playerService.getCurrentPosition() > 0) {
                         currentProgressMs = playerService.getCurrentPosition();
                         int dur = playerService.getDuration();
                         if (dur > 30000 || totalDurationMs <= 0) totalDurationMs = dur;
@@ -1116,21 +1176,31 @@ public class MainActivity extends AppCompatActivity implements SpotLitePlayerSer
     }
 
     private void updateNowPlayingTrack(String title, String artist, String album, long durationMs, boolean notifyService) {
-        tvTrackTitle.setText(title);
-        tvTrackArtist.setText(artist + (album == null || album.isBlank() ? "" : " • " + album));
+        String safeTitle = (title != null && !title.isBlank()) ? title : "Brano Spotify";
+        String safeArtist = (artist != null && !artist.isBlank()) ? artist : "Artista";
+        String safeAlbum = (album != null) ? album : "";
+
+        boolean isNewTrack = !safeTitle.equalsIgnoreCase(currentTrackTitle) || !safeArtist.equalsIgnoreCase(currentTrackArtist);
+        this.currentTrackTitle = safeTitle;
+        this.currentTrackArtist = safeArtist;
+
+        tvTrackTitle.setText(safeTitle);
+        tvTrackArtist.setText(safeArtist + (safeAlbum.isBlank() ? "" : " • " + safeAlbum));
         if (durationMs > 0) {
             this.totalDurationMs = (int) durationMs;
         }
-        this.currentProgressMs = 0;
         tvTotalDuration.setText(formatTime(totalDurationMs));
-        tvCurrentTime.setText("0:00");
-        seekBarProgress.setProgress(0);
 
-        tvWrappedBadge.setText("⏳ ASCOLTO IN CORSO (Soglia Wrapped: 30s)");
-        tvWrappedBadge.setTextColor(getColor(R.color.warning_yellow));
+        if (isNewTrack) {
+            this.currentProgressMs = 0;
+            tvCurrentTime.setText("0:00");
+            seekBarProgress.setProgress(0);
+            tvWrappedBadge.setText("⏳ ASCOLTO IN CORSO (Soglia Wrapped: 30s)");
+            tvWrappedBadge.setTextColor(getColor(R.color.warning_yellow));
+        }
 
-        if (notifyService && playerService != null) {
-            playerService.updateTrack(title, artist, album, totalDurationMs);
+        if (notifyService && playerService != null && isNewTrack) {
+            playerService.updateTrack(safeTitle, safeArtist, safeAlbum, totalDurationMs);
         }
     }
 
@@ -1263,6 +1333,9 @@ public class MainActivity extends AppCompatActivity implements SpotLitePlayerSer
     @Override
     public void onProgress(int currentMs, int totalMs) {
         runOnUiThread(() -> {
+            if (isUserSeeking || (System.currentTimeMillis() - lastSeekTimestamp < 1500)) {
+                return;
+            }
             this.currentProgressMs = currentMs;
             this.totalDurationMs = totalMs;
             tvCurrentTime.setText(formatTime(currentMs));
@@ -1286,6 +1359,8 @@ public class MainActivity extends AppCompatActivity implements SpotLitePlayerSer
             Log.i(TAG, "Brano terminato: avanzamento traccia automatico");
             if (!activeQueue.isEmpty()) {
                 if (isRepeat) {
+                    currentTrackTitle = "";
+                    currentTrackArtist = "";
                     startTrackPlayback(activeQueue.get(activeQueueIndex));
                 } else {
                     playNextTrack();
