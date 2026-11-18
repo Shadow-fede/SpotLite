@@ -549,7 +549,7 @@ public class MainActivity extends AppCompatActivity implements SpotLitePlayerSer
 
     private void togglePlayPause() {
         if (isPlaying) {
-            setPlayingState(false);
+            setPlayingState(false, false);
             if (playerService != null) {
                 playerService.pausePlayback();
             }
@@ -557,7 +557,7 @@ public class MainActivity extends AppCompatActivity implements SpotLitePlayerSer
                 apiClient.pause(activeDeviceId, dummyCallback());
             }
         } else {
-            setPlayingState(true);
+            setPlayingState(true, false);
             if (playerService != null) {
                 playerService.resumePlayback();
             }
@@ -573,9 +573,18 @@ public class MainActivity extends AppCompatActivity implements SpotLitePlayerSer
     }
 
     private void setPlayingState(boolean playing) {
+        setPlayingState(playing, false);
+    }
+
+    private void setPlayingState(boolean playing, boolean notifyService) {
+        if (this.isPlaying == playing && !notifyService) {
+            return;
+        }
         this.isPlaying = playing;
-        btnPlayPause.setImageResource(playing ? R.drawable.ic_pause : R.drawable.ic_play);
-        if (playerService != null) playerService.setPlaying(playing);
+        runOnUiThread(() -> btnPlayPause.setImageResource(playing ? R.drawable.ic_pause : R.drawable.ic_play));
+        if (notifyService && playerService != null) {
+            playerService.setPlaying(playing);
+        }
     }
 
     /**
@@ -588,8 +597,8 @@ public class MainActivity extends AppCompatActivity implements SpotLitePlayerSer
         if (track == null) return;
 
         runOnUiThread(() -> {
-            updateNowPlayingTrack(track.name(), track.artist(), track.album(), track.durationMs());
-            setPlayingState(true);
+            updateNowPlayingTrack(track.name(), track.artist(), track.album(), track.durationMs(), true);
+            setPlayingState(true, false);
             bottomNav.setSelectedItemId(R.id.nav_item_player);
             Toast.makeText(this, "Avvio riproduzione: " + track.name(), Toast.LENGTH_SHORT).show();
         });
@@ -715,14 +724,12 @@ public class MainActivity extends AppCompatActivity implements SpotLitePlayerSer
         playlistsAdapter = new PlaylistsAdapter(new PlaylistsAdapter.OnPlaylistClickListener() {
             @Override
             public void onOpen(AndroidSpotifyClient.SpotifyPlaylist playlist) {
-                openPlaylistDetail(playlist);
+                openPlaylistDetail(playlist, false);
             }
 
             @Override
             public void onPlay(AndroidSpotifyClient.SpotifyPlaylist playlist) {
-                openPlaylistDetail(playlist);
-                // Avvia subito la riproduzione non appena caricati i brani
-                fetchAndPlayPlaylistFirstTrack(playlist);
+                openPlaylistDetail(playlist, true);
             }
         });
         rvPlaylists.setAdapter(playlistsAdapter);
@@ -753,7 +760,7 @@ public class MainActivity extends AppCompatActivity implements SpotLitePlayerSer
         switchCollaborative.setOnCheckedChangeListener((buttonView, isChecked) -> loadPlaylists());
     }
 
-    private void openPlaylistDetail(AndroidSpotifyClient.SpotifyPlaylist playlist) {
+    private void openPlaylistDetail(AndroidSpotifyClient.SpotifyPlaylist playlist, boolean autoPlayFirst) {
         layoutPlaylistsMaster.setVisibility(View.GONE);
         layoutPlaylistDetail.setVisibility(View.VISIBLE);
 
@@ -774,6 +781,13 @@ public class MainActivity extends AppCompatActivity implements SpotLitePlayerSer
                     playlistTracksAdapter.setTracks(tracks);
                     tvDetailPlaylistInfo.setText(tracks.size() + " brani • " + (playlist.isCollaborative() ? "Collaborativa" : "Personale"));
                     tvPlaylistTracksEmpty.setVisibility(tracks.isEmpty() ? View.VISIBLE : View.GONE);
+
+                    if (autoPlayFirst && !tracks.isEmpty()) {
+                        activeQueue.clear();
+                        activeQueue.addAll(tracks);
+                        activeQueueIndex = 0;
+                        startTrackPlayback(tracks.get(0));
+                    }
                 });
             }
 
@@ -785,23 +799,6 @@ public class MainActivity extends AppCompatActivity implements SpotLitePlayerSer
                     tvPlaylistTracksEmpty.setText("Errore caricamento brani: " + message);
                 });
             }
-        });
-    }
-
-    private void fetchAndPlayPlaylistFirstTrack(AndroidSpotifyClient.SpotifyPlaylist playlist) {
-        apiClient.fetchPlaylistTracks(playlist.id(), new AndroidSpotifyClient.ApiCallback<>() {
-            @Override
-            public void onSuccess(List<AndroidSpotifyClient.SpotifyTrack> tracks) {
-                runOnUiThread(() -> {
-                    if (!tracks.isEmpty()) {
-                        activeQueue.clear();
-                        activeQueue.addAll(tracks);
-                        activeQueueIndex = 0;
-                        startTrackPlayback(tracks.get(0));
-                    }
-                });
-            }
-            @Override public void onError(String message, int statusCode) {}
         });
     }
 
@@ -959,8 +956,12 @@ public class MainActivity extends AppCompatActivity implements SpotLitePlayerSer
     }
 
     private void updateNowPlayingTrack(String title, String artist, String album, long durationMs) {
+        updateNowPlayingTrack(title, artist, album, durationMs, true);
+    }
+
+    private void updateNowPlayingTrack(String title, String artist, String album, long durationMs, boolean notifyService) {
         tvTrackTitle.setText(title);
-        tvTrackArtist.setText(artist + (album.isBlank() ? "" : " • " + album));
+        tvTrackArtist.setText(artist + (album == null || album.isBlank() ? "" : " • " + album));
         if (durationMs > 0) {
             this.totalDurationMs = (int) durationMs;
         }
@@ -972,7 +973,7 @@ public class MainActivity extends AppCompatActivity implements SpotLitePlayerSer
         tvWrappedBadge.setText("⏳ ASCOLTO IN CORSO (Soglia Wrapped: 30s)");
         tvWrappedBadge.setTextColor(getColor(R.color.warning_yellow));
 
-        if (playerService != null) {
+        if (notifyService && playerService != null) {
             playerService.updateTrack(title, artist, album, totalDurationMs);
         }
     }
@@ -1095,15 +1096,15 @@ public class MainActivity extends AppCompatActivity implements SpotLitePlayerSer
 
     @Override
     public void onTrackChanged(String title, String artist, String album, long durationMs) {
-        runOnUiThread(() -> updateNowPlayingTrack(title, artist, album, durationMs));
+        runOnUiThread(() -> updateNowPlayingTrack(title, artist, album, durationMs, false));
     }
 
     @Override
     public void onPlaybackStateChanged(boolean isPlaying) {
         runOnUiThread(() -> {
-            setPlayingState(isPlaying);
+            setPlayingState(isPlaying, false);
             // Se la traccia è terminata e siamo in una playlist, passa automaticamente alla successiva
-            if (!isPlaying && currentProgressMs >= totalDurationMs - 1500 && !activeQueue.isEmpty()) {
+            if (!isPlaying && totalDurationMs > 3000 && currentProgressMs >= totalDurationMs - 1500 && !activeQueue.isEmpty()) {
                 if (isRepeat) {
                     startTrackPlayback(activeQueue.get(activeQueueIndex));
                 } else {

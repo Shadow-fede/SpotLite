@@ -489,18 +489,18 @@ public class AndroidSpotifyClient {
         });
     }
 
-    // --- Brani Playlist (GET /items con fallback su /tracks) ---
+    // --- Brani Playlist (GET /tracks con fallback su /items) ---
 
     public void fetchPlaylistTracks(String playlistId, ApiCallback<List<SpotifyTrack>> callback) {
         executor.execute(() -> {
             try {
-                String url = "https://api.spotify.com/v1/playlists/" + playlistId + "/items?limit=50";
+                String url = "https://api.spotify.com/v1/playlists/" + playlistId + "/tracks?limit=50";
                 String resp;
                 try {
                     resp = makeAuthenticatedRequest("GET", url, null);
                 } catch (HttpException e) {
-                    if (e.statusCode == 404) {
-                        String fallbackUrl = "https://api.spotify.com/v1/playlists/" + playlistId + "/tracks?limit=50";
+                    if (e.statusCode == 400 || e.statusCode == 404) {
+                        String fallbackUrl = "https://api.spotify.com/v1/playlists/" + playlistId + "/items?limit=50";
                         resp = makeAuthenticatedRequest("GET", fallbackUrl, null);
                     } else {
                         throw e;

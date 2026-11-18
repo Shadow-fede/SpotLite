@@ -49,6 +49,7 @@ public class SpotLitePlayerService extends Service {
     private PlaybackStateListener listener;
 
     private boolean isPlaying = false;
+    private boolean isPrepared = false;
     private String currentTitle = "Nessun brano";
     private String currentArtist = "SpotLite Android";
     private String currentAlbum = "";
@@ -81,6 +82,7 @@ public class SpotLitePlayerService extends Service {
         if (mediaPlayer != null) {
             mediaPlayer.release();
         }
+        isPrepared = false;
         mediaPlayer = new MediaPlayer();
         mediaPlayer.setAudioAttributes(new AudioAttributes.Builder()
                 .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
@@ -88,10 +90,15 @@ public class SpotLitePlayerService extends Service {
                 .build());
 
         mediaPlayer.setOnCompletionListener(mp -> {
+            isPrepared = false;
+            setPlaying(false);
             checkAndRegisterWrappedScrobble();
-            if (listener != null) {
-                listener.onPlaybackStateChanged(false);
-            }
+        });
+        mediaPlayer.setOnErrorListener((mp, what, extra) -> {
+            Log.e(TAG, "MediaPlayer errore: what=" + what + ", extra=" + extra);
+            isPrepared = false;
+            setPlaying(false);
+            return true;
         });
     }
 
@@ -115,7 +122,7 @@ public class SpotLitePlayerService extends Service {
         PendingIntent pi = PendingIntent.getActivity(this, 0, contentIntent, PendingIntent.FLAG_IMMUTABLE);
 
         return new NotificationCompat.Builder(this, CHANNEL_ID)
-                .setSmallIcon(android.R.drawable.ic_media_play)
+                .setSmallIcon(R.drawable.ic_play)
                 .setContentTitle(currentTitle)
                 .setContentText(currentArtist + (currentAlbum.isBlank() ? "" : " • " + currentAlbum))
                 .setContentIntent(pi)
@@ -149,11 +156,19 @@ public class SpotLitePlayerService extends Service {
     }
 
     public void updateTrack(String title, String artist, String album, long durationMs) {
+        String safeTitle = (title != null && !title.isBlank()) ? title : "Brano Spotify";
+        String safeArtist = (artist != null && !artist.isBlank()) ? artist : "Artista";
+        String safeAlbum = (album != null) ? album : "";
+
+        if (safeTitle.equals(this.currentTitle) && safeArtist.equals(this.currentArtist) && safeAlbum.equals(this.currentAlbum)) {
+            return;
+        }
+
         checkAndRegisterWrappedScrobble();
 
-        this.currentTitle = (title != null && !title.isBlank()) ? title : "Brano Spotify";
-        this.currentArtist = (artist != null && !artist.isBlank()) ? artist : "Artista";
-        this.currentAlbum = (album != null) ? album : "";
+        this.currentTitle = safeTitle;
+        this.currentArtist = safeArtist;
+        this.currentAlbum = safeAlbum;
         this.currentDurationMs = durationMs;
         this.trackListenStartTime = System.currentTimeMillis();
         this.scrobbleRegisteredForCurrent = false;
@@ -165,10 +180,15 @@ public class SpotLitePlayerService extends Service {
     }
 
     public void setPlaying(boolean playing) {
+        if (this.isPlaying == playing) {
+            return;
+        }
         this.isPlaying = playing;
         if (wakeLock != null) {
             if (playing && !wakeLock.isHeld()) wakeLock.acquire(10 * 60 * 1000L);
-            else if (!playing && wakeLock.isHeld()) wakeLock.release();
+            else if (!playing && wakeLock.isHeld()) {
+                try { wakeLock.release(); } catch (Exception ignored) {}
+            }
         }
         if (listener != null) {
             listener.onPlaybackStateChanged(playing);
@@ -178,34 +198,43 @@ public class SpotLitePlayerService extends Service {
 
     public void pausePlayback() {
         setPlaying(false);
-        if (mediaPlayer != null && mediaPlayer.isPlaying()) {
-            mediaPlayer.pause();
+        if (mediaPlayer != null && isPrepared && mediaPlayer.isPlaying()) {
+            try {
+                mediaPlayer.pause();
+            } catch (Exception ignored) {}
         }
     }
 
     public void resumePlayback() {
         setPlaying(true);
-        if (mediaPlayer != null && !mediaPlayer.isPlaying()) {
-            mediaPlayer.start();
+        if (mediaPlayer != null && isPrepared && !mediaPlayer.isPlaying()) {
+            try {
+                mediaPlayer.start();
+            } catch (Exception ignored) {}
         }
     }
 
     public void seekTo(int positionMs) {
-        if (mediaPlayer != null) {
-            mediaPlayer.seekTo(positionMs);
+        if (mediaPlayer != null && isPrepared) {
+            try {
+                mediaPlayer.seekTo(positionMs);
+            } catch (Exception ignored) {}
         }
     }
 
     public int getCurrentPosition() {
-        if (mediaPlayer != null && isPlaying) {
+        if (mediaPlayer != null && isPrepared && isPlaying) {
             try { return mediaPlayer.getCurrentPosition(); } catch (Exception ignored) {}
         }
         return 0;
     }
 
     public int getDuration() {
-        if (mediaPlayer != null) {
-            try { return mediaPlayer.getDuration(); } catch (Exception ignored) {}
+        if (mediaPlayer != null && isPrepared) {
+            try {
+                int dur = mediaPlayer.getDuration();
+                if (dur > 0) return dur;
+            } catch (Exception ignored) {}
         }
         return (int) currentDurationMs;
     }
@@ -220,6 +249,7 @@ public class SpotLitePlayerService extends Service {
     public void playAudioStream(String url) {
         if (url == null || url.isBlank()) return;
         try {
+            isPrepared = false;
             if (mediaPlayer == null) {
                 initMediaPlayer();
             } else {
@@ -231,16 +261,30 @@ public class SpotLitePlayerService extends Service {
             }
             mediaPlayer.setDataSource(url);
             mediaPlayer.setOnPreparedListener(mp -> {
-                mp.start();
-                setPlaying(true);
+                isPrepared = true;
+                try {
+                    mp.start();
+                    setPlaying(true);
+                } catch (Exception e) {
+                    Log.e(TAG, "Errore avvio MediaPlayer onPrepared: " + e.getMessage());
+                }
             });
             mediaPlayer.setOnCompletionListener(mp -> {
+                isPrepared = false;
                 setPlaying(false);
                 checkAndRegisterWrappedScrobble();
+            });
+            mediaPlayer.setOnErrorListener((mp, what, extra) -> {
+                Log.e(TAG, "MediaPlayer errore stream: what=" + what + ", extra=" + extra);
+                isPrepared = false;
+                setPlaying(false);
+                return true;
             });
             mediaPlayer.prepareAsync();
         } catch (Exception e) {
             Log.e(TAG, "Errore riproduzione stream locale: " + e.getMessage(), e);
+            isPrepared = false;
+            setPlaying(false);
         }
     }
 

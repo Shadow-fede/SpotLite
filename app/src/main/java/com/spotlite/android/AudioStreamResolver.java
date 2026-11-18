@@ -62,6 +62,7 @@ public class AudioStreamResolver {
             URL url = new URL("https://itunes.apple.com/search?term=" + encoded + "&entity=song&limit=1");
             HttpURLConnection conn = (HttpURLConnection) url.openConnection();
             conn.setRequestMethod("GET");
+            conn.setRequestProperty("User-Agent", "SpotLite/2.0 (Android; Mobile)");
             conn.setConnectTimeout(4000);
             conn.setReadTimeout(4000);
 
@@ -91,6 +92,7 @@ public class AudioStreamResolver {
             URL url = new URL("https://api.deezer.com/search?q=" + encoded + "&limit=1");
             HttpURLConnection conn = (HttpURLConnection) url.openConnection();
             conn.setRequestMethod("GET");
+            conn.setRequestProperty("User-Agent", "SpotLite/2.0 (Android; Mobile)");
             conn.setConnectTimeout(4000);
             conn.setReadTimeout(4000);
 
