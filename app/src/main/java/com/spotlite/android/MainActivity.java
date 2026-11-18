@@ -30,6 +30,10 @@ import androidx.appcompat.widget.SwitchCompat;
 import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
 
+import androidx.core.graphics.Insets;
+import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowInsetsCompat;
+
 import com.google.android.material.bottomnavigation.BottomNavigationView;
 
 import java.util.ArrayList;
@@ -248,6 +252,15 @@ public class MainActivity extends AppCompatActivity implements SpotLitePlayerSer
     private void initViews() {
         tvHeaderStatus = findViewById(R.id.tvHeaderStatus);
         tvHeaderDevice = findViewById(R.id.tvHeaderDevice);
+        View headerBar = findViewById(R.id.headerBar);
+        if (headerBar != null) {
+            ViewCompat.setOnApplyWindowInsetsListener(headerBar, (v, windowInsets) -> {
+                Insets insets = windowInsets.getInsets(WindowInsetsCompat.Type.statusBars());
+                int defaultBottom = (int) (12 * getResources().getDisplayMetrics().density);
+                v.setPadding(v.getPaddingLeft(), insets.top + (int) (6 * getResources().getDisplayMetrics().density), v.getPaddingRight(), defaultBottom);
+                return windowInsets;
+            });
+        }
 
         viewNowPlaying = findViewById(R.id.viewNowPlaying);
         viewPlaylists = findViewById(R.id.viewPlaylists);
@@ -255,6 +268,13 @@ public class MainActivity extends AppCompatActivity implements SpotLitePlayerSer
         viewWrapped = findViewById(R.id.viewWrapped);
         viewSettings = findViewById(R.id.viewSettings);
         bottomNav = findViewById(R.id.bottomNav);
+        if (bottomNav != null) {
+            ViewCompat.setOnApplyWindowInsetsListener(bottomNav, (v, windowInsets) -> {
+                Insets insets = windowInsets.getInsets(WindowInsetsCompat.Type.navigationBars());
+                v.setPadding(v.getPaddingLeft(), v.getPaddingTop(), v.getPaddingRight(), insets.bottom);
+                return windowInsets;
+            });
+        }
 
         // Now Playing
         tvTrackTitle = viewNowPlaying.findViewById(R.id.tvTrackTitle);
@@ -603,7 +623,26 @@ public class MainActivity extends AppCompatActivity implements SpotLitePlayerSer
             Toast.makeText(this, "Avvio riproduzione: " + track.name(), Toast.LENGTH_SHORT).show();
         });
 
-        // 1. Risolvi ed esegui la riproduzione audio locale diretta
+        // Avvio primario tramite Spotify Connect per riproduzione completa al 100%
+        if (apiClient.isAuthenticated()) {
+            apiClient.play(activeDeviceId, null, List.of(track.uri()), new AndroidSpotifyClient.ApiCallback<>() {
+                @Override
+                public void onSuccess(Boolean res) {
+                    Log.i(TAG, "[CONNECT] Comando inviato con successo al device Connect attivo: " + activeDeviceName);
+                }
+
+                @Override
+                public void onError(String msg, int code) {
+                    Log.d(TAG, "[CONNECT] Device Connect non attivo (" + msg + "), avvio fallback audio locale");
+                    playFallbackAudioStream(track);
+                }
+            });
+        } else {
+            playFallbackAudioStream(track);
+        }
+    }
+
+    private void playFallbackAudioStream(AndroidSpotifyClient.SpotifyTrack track) {
         AudioStreamResolver.resolveStreamUrl(track.name(), track.artist(), track.previewUrl(), streamUrl -> {
             runOnUiThread(() -> {
                 if (streamUrl != null && !streamUrl.isBlank()) {
@@ -617,18 +656,6 @@ public class MainActivity extends AppCompatActivity implements SpotLitePlayerSer
                 }
             });
         });
-
-        // 2. Notifica opzionale in background a Spotify Connect se un dispositivo è attivo
-        if (apiClient.isAuthenticated()) {
-            apiClient.play(activeDeviceId, null, List.of(track.uri()), new AndroidSpotifyClient.ApiCallback<>() {
-                @Override public void onSuccess(Boolean res) {
-                    Log.i(TAG, "[CONNECT] Comando inviato al device Connect attivo");
-                }
-                @Override public void onError(String msg, int code) {
-                    Log.d(TAG, "[CONNECT] Riproduzione locale attiva (" + msg + ")");
-                }
-            });
-        }
     }
 
     private void playNextTrack() {
@@ -782,6 +809,10 @@ public class MainActivity extends AppCompatActivity implements SpotLitePlayerSer
                     tvDetailPlaylistInfo.setText(tracks.size() + " brani • " + (playlist.isCollaborative() ? "Collaborativa" : "Personale"));
                     tvPlaylistTracksEmpty.setVisibility(tracks.isEmpty() ? View.VISIBLE : View.GONE);
 
+                    if (playlistsAdapter != null && !tracks.isEmpty()) {
+                        playlistsAdapter.updateTrackCount(playlist.id(), tracks.size());
+                    }
+
                     if (autoPlayFirst && !tracks.isEmpty()) {
                         activeQueue.clear();
                         activeQueue.addAll(tracks);
@@ -915,7 +946,7 @@ public class MainActivity extends AppCompatActivity implements SpotLitePlayerSer
                     if (playerService != null && playerService.getCurrentPosition() > 0) {
                         currentProgressMs = playerService.getCurrentPosition();
                         int dur = playerService.getDuration();
-                        if (dur > 0) totalDurationMs = dur;
+                        if (dur > 30000 || totalDurationMs <= 0) totalDurationMs = dur;
                     } else {
                         currentProgressMs += 500;
                         if (currentProgressMs > totalDurationMs) {
@@ -1161,6 +1192,19 @@ public class MainActivity extends AppCompatActivity implements SpotLitePlayerSer
         private final OnPlaylistClickListener listener;
         PlaylistsAdapter(OnPlaylistClickListener l) { this.listener = l; }
         void setPlaylists(List<AndroidSpotifyClient.SpotifyPlaylist> p) { this.list = p; notifyDataSetChanged(); }
+
+        void updateTrackCount(String playlistId, int count) {
+            for (int i = 0; i < list.size(); i++) {
+                AndroidSpotifyClient.SpotifyPlaylist cur = list.get(i);
+                if (cur.id().equals(playlistId)) {
+                    list.set(i, new AndroidSpotifyClient.SpotifyPlaylist(
+                            cur.id(), cur.uri(), cur.name(), cur.ownerId(), cur.ownerName(), count, cur.isCollaborative()
+                    ));
+                    notifyItemChanged(i);
+                    break;
+                }
+            }
+        }
 
         @NonNull @Override
         public ViewHolder onCreateViewHolder(@NonNull ViewGroup parent, int viewType) {

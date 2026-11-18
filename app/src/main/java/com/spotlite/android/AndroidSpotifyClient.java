@@ -235,8 +235,9 @@ public class AndroidSpotifyClient {
     public String buildAuthorizeUrl() {
         PkcePair pkce = generatePkce();
         String clientId = getEffectiveClientId();
-        String scopes = "user-read-playback-state user-modify-playback-state user-read-currently-playing " +
-                "playlist-read-private playlist-read-collaborative user-read-private user-read-email";
+        String scopes = "streaming user-read-playback-state user-modify-playback-state user-read-currently-playing " +
+                "app-remote-control playlist-read-private playlist-read-collaborative playlist-modify-public playlist-modify-private " +
+                "user-library-read user-library-modify user-read-email user-read-private user-top-read user-read-recently-played user-read-playback-position";
 
         return "https://accounts.spotify.com/authorize?" +
                 "client_id=" + clientId +
@@ -456,8 +457,23 @@ public class AndroidSpotifyClient {
                             String name = p.optString("name");
                             boolean isCollab = p.optBoolean("collaborative", false);
                             int tracksCount = 0;
-                            JSONObject tracksObj = p.optJSONObject("tracks");
-                            if (tracksObj != null) tracksCount = tracksObj.optInt("total", 0);
+                            // Supporto schema Spotify Febbraio 2026: items.total
+                            JSONObject itemsObj = p.optJSONObject("items");
+                            if (itemsObj != null) tracksCount = itemsObj.optInt("total", 0);
+                            // Supporto schema legacy: tracks.total
+                            if (tracksCount == 0) {
+                                JSONObject tracksObj = p.optJSONObject("tracks");
+                                if (tracksObj != null) {
+                                    tracksCount = tracksObj.optInt("total", 0);
+                                    if (tracksCount == 0) {
+                                        JSONArray arr = tracksObj.optJSONArray("items");
+                                        if (arr != null) tracksCount = arr.length();
+                                    }
+                                }
+                            }
+                            if (tracksCount == 0) tracksCount = p.optInt("total_tracks", 0);
+                            if (tracksCount == 0) tracksCount = p.optInt("track_count", 0);
+                            if (tracksCount == 0) tracksCount = p.optInt("total", 0);
 
                             String ownerId = "";
                             String ownerName = "";
@@ -489,18 +505,18 @@ public class AndroidSpotifyClient {
         });
     }
 
-    // --- Brani Playlist (GET /tracks con fallback su /items) ---
+    // --- Brani Playlist (GET /items con fallback su /tracks) ---
 
     public void fetchPlaylistTracks(String playlistId, ApiCallback<List<SpotifyTrack>> callback) {
         executor.execute(() -> {
             try {
-                String url = "https://api.spotify.com/v1/playlists/" + playlistId + "/tracks?limit=50";
+                String url = "https://api.spotify.com/v1/playlists/" + playlistId + "/items?limit=50";
                 String resp;
                 try {
                     resp = makeAuthenticatedRequest("GET", url, null);
                 } catch (HttpException e) {
-                    if (e.statusCode == 400 || e.statusCode == 404) {
-                        String fallbackUrl = "https://api.spotify.com/v1/playlists/" + playlistId + "/items?limit=50";
+                    if (e.statusCode == 400 || e.statusCode == 403 || e.statusCode == 404) {
+                        String fallbackUrl = "https://api.spotify.com/v1/playlists/" + playlistId + "/tracks?limit=50";
                         resp = makeAuthenticatedRequest("GET", fallbackUrl, null);
                     } else {
                         throw e;

@@ -233,7 +233,7 @@ public class SpotLitePlayerService extends Service {
         if (mediaPlayer != null && isPrepared) {
             try {
                 int dur = mediaPlayer.getDuration();
-                if (dur > 0) return dur;
+                if (dur > 30000 || currentDurationMs <= 0) return dur;
             } catch (Exception ignored) {}
         }
         return (int) currentDurationMs;
