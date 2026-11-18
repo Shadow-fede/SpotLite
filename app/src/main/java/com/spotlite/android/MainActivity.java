@@ -385,6 +385,14 @@ public class MainActivity extends AppCompatActivity implements SpotLitePlayerSer
             }
 
             @JavascriptInterface
+            public void onTrackCompleted() {
+                runOnUiThread(() -> {
+                    Log.i(TAG, "[WEB PLAYER] Notifica fine traccia dal Web Player SDK");
+                    MainActivity.this.onTrackCompleted();
+                });
+            }
+
+            @JavascriptInterface
             public void onPlayerError(String error) {
                 Log.w(TAG, "[WEB PLAYER SDK] Errore: " + error);
                 if (error != null && error.contains("account")) {
@@ -461,9 +469,30 @@ public class MainActivity extends AppCompatActivity implements SpotLitePlayerSer
                 + "        log('NOT_READY: ' + d.device_id);"
                 + "        if (window.SpotLiteBridge) window.SpotLiteBridge.onDeviceNotReady(d.device_id);"
                 + "    });"
+                + "    var lastTrackUri = '';"
+                + "    var lastTrackEnded = false;"
                 + "    spotifyPlayer.addListener('player_state_changed', function(s) {"
-                + "        if (!s || !s.track_window || !s.track_window.current_track) return;"
+                + "        if (!s) return;"
+                + "        if (!s.track_window || !s.track_window.current_track) {"
+                + "            if (lastTrackUri && !lastTrackEnded) {"
+                + "                lastTrackEnded = true;"
+                + "                if (window.SpotLiteBridge) window.SpotLiteBridge.onTrackCompleted();"
+                + "            }"
+                + "            return;"
+                + "        }"
                 + "        var tr = s.track_window.current_track;"
+                + "        if (lastTrackUri && lastTrackUri !== tr.uri) {"
+                + "            lastTrackUri = tr.uri;"
+                + "            lastTrackEnded = false;"
+                + "        } else if (!lastTrackUri) {"
+                + "            lastTrackUri = tr.uri;"
+                + "            lastTrackEnded = false;"
+                + "        }"
+                + "        if (s.paused && (s.position === 0 || (s.duration && s.position >= s.duration - 1500)) && lastTrackUri && !lastTrackEnded) {"
+                + "            lastTrackEnded = true;"
+                + "            log('Fine traccia intercettata dal Web Player SDK');"
+                + "            if (window.SpotLiteBridge) window.SpotLiteBridge.onTrackCompleted();"
+                + "        }"
                 + "        var art = tr.artists ? tr.artists.map(function(a){ return a.name; }).join(', ') : '';"
                 + "        var alb = tr.album ? tr.album.name : '';"
                 + "        if (window.SpotLiteBridge) {"
@@ -634,6 +663,16 @@ public class MainActivity extends AppCompatActivity implements SpotLitePlayerSer
         }
     }
 
+    private int findTrackIndexInQueue(AndroidSpotifyClient.SpotifyTrack track) {
+        if (track == null || activeQueue.isEmpty()) return -1;
+        for (int i = 0; i < activeQueue.size(); i++) {
+            AndroidSpotifyClient.SpotifyTrack t = activeQueue.get(i);
+            if (t.uri() != null && t.uri().equalsIgnoreCase(track.uri())) return i;
+            if (t.id() != null && !t.id().isBlank() && t.id().equalsIgnoreCase(track.id())) return i;
+        }
+        return -1;
+    }
+
     /**
      * Avvia la riproduzione diretta e affidabile del brano sull'app Android.
      * Risolve lo stream tramite CDN audio (iTunes/Deezer) o preview Spotify,
@@ -643,6 +682,26 @@ public class MainActivity extends AppCompatActivity implements SpotLitePlayerSer
     private void startTrackPlayback(AndroidSpotifyClient.SpotifyTrack track) {
         if (track == null) return;
 
+        // Assicura che la traccia sia presente nella coda attiva e sincronizza l'indice
+        int currIdx = findTrackIndexInQueue(track);
+        if (currIdx >= 0) {
+            activeQueueIndex = currIdx;
+        } else {
+            if (activeQueue.isEmpty()) {
+                if (!currentPlaylistTracks.isEmpty()) {
+                    activeQueue.addAll(currentPlaylistTracks);
+                    currIdx = findTrackIndexInQueue(track);
+                    activeQueueIndex = (currIdx >= 0) ? currIdx : 0;
+                } else {
+                    activeQueue.add(track);
+                    activeQueueIndex = 0;
+                }
+            } else {
+                activeQueue.add(track);
+                activeQueueIndex = activeQueue.size() - 1;
+            }
+        }
+
         runOnUiThread(() -> {
             updateNowPlayingTrack(track.name(), track.artist(), track.album(), track.durationMs(), true);
             setPlayingState(true, false);
@@ -650,12 +709,21 @@ public class MainActivity extends AppCompatActivity implements SpotLitePlayerSer
             Toast.makeText(this, "Avvio riproduzione: " + track.name(), Toast.LENGTH_SHORT).show();
         });
 
+        // Prepara la sequenza di URI successivi per consentire a Spotify Connect l'avanzamento continuo
+        List<String> urisToPlay = new ArrayList<>();
+        urisToPlay.add(track.uri());
+        if (!activeQueue.isEmpty() && activeQueueIndex >= 0) {
+            for (int i = activeQueueIndex + 1; i < Math.min(activeQueue.size(), activeQueueIndex + 40); i++) {
+                urisToPlay.add(activeQueue.get(i).uri());
+            }
+        }
+
         // Avvio primario tramite Spotify Connect per riproduzione completa al 100%
         if (apiClient.isAuthenticated()) {
-            apiClient.play(activeDeviceId, null, List.of(track.uri()), new AndroidSpotifyClient.ApiCallback<>() {
+            apiClient.play(activeDeviceId, null, urisToPlay, new AndroidSpotifyClient.ApiCallback<>() {
                 @Override
                 public void onSuccess(Boolean res) {
-                    Log.i(TAG, "[CONNECT] Comando inviato con successo al device Connect attivo: " + activeDeviceName);
+                    Log.i(TAG, "[CONNECT] Comando inviato con successo (" + urisToPlay.size() + " brani in sequenza) al device Connect attivo: " + activeDeviceName);
                 }
 
                 @Override
@@ -691,13 +759,22 @@ public class MainActivity extends AppCompatActivity implements SpotLitePlayerSer
         });
     }
 
-    private void playNextTrack() {
-        if (activeQueue.isEmpty()) return;
+    private synchronized void playNextTrack() {
+        if (activeQueue.isEmpty()) {
+            if (!currentPlaylistTracks.isEmpty()) {
+                activeQueue.addAll(currentPlaylistTracks);
+                activeQueueIndex = -1;
+            } else {
+                Log.w(TAG, "playNextTrack: nessuna traccia in coda");
+                return;
+            }
+        }
         if (isShuffle) {
             activeQueueIndex = (int) (Math.random() * activeQueue.size());
         } else {
             activeQueueIndex = (activeQueueIndex + 1) % activeQueue.size();
         }
+        Log.i(TAG, "playNextTrack: avanzamento a brano #" + (activeQueueIndex + 1) + "/" + activeQueue.size());
         startTrackPlayback(activeQueue.get(activeQueueIndex));
     }
 
@@ -824,8 +901,13 @@ public class MainActivity extends AppCompatActivity implements SpotLitePlayerSer
         layoutPlaylistsMaster.setVisibility(View.GONE);
         layoutPlaylistDetail.setVisibility(View.VISIBLE);
 
-        tvDetailPlaylistTitle.setText(playlist.name());
-        tvDetailPlaylistInfo.setText(playlist.trackCount() + " brani • " + (playlist.isCollaborative() ? "Collaborativa" : "Personale"));
+        if ("__LIKED_TRACKS__".equals(playlist.id())) {
+            tvDetailPlaylistTitle.setText("💚 Brani preferiti");
+            tvDetailPlaylistInfo.setText(playlist.trackCount() + " brani • Raccolta personale Spotify");
+        } else {
+            tvDetailPlaylistTitle.setText(playlist.name());
+            tvDetailPlaylistInfo.setText(playlist.trackCount() + " brani • " + (playlist.isCollaborative() ? "Collaborativa" : "Personale"));
+        }
         pbPlaylistTracks.setVisibility(View.VISIBLE);
         tvPlaylistTracksEmpty.setVisibility(View.GONE);
         playlistTracksAdapter.setTracks(new ArrayList<>());
@@ -839,7 +921,11 @@ public class MainActivity extends AppCompatActivity implements SpotLitePlayerSer
                     currentPlaylistTracks.clear();
                     currentPlaylistTracks.addAll(tracks);
                     playlistTracksAdapter.setTracks(tracks);
-                    tvDetailPlaylistInfo.setText(tracks.size() + " brani • " + (playlist.isCollaborative() ? "Collaborativa" : "Personale"));
+                    if ("__LIKED_TRACKS__".equals(playlist.id())) {
+                        tvDetailPlaylistInfo.setText(tracks.size() + " brani • Raccolta personale Spotify");
+                    } else {
+                        tvDetailPlaylistInfo.setText(tracks.size() + " brani • " + (playlist.isCollaborative() ? "Collaborativa" : "Personale"));
+                    }
                     tvPlaylistTracksEmpty.setVisibility(tracks.isEmpty() ? View.VISIBLE : View.GONE);
 
                     if (playlistsAdapter != null && !tracks.isEmpty()) {
@@ -994,6 +1080,12 @@ public class MainActivity extends AppCompatActivity implements SpotLitePlayerSer
                     if (currentProgressMs >= 30000) {
                         tvWrappedBadge.setText("✨ SPOTIFY WRAPPED: ASCOLTO REGISTRATO SUI SERVER (≥30s)");
                         tvWrappedBadge.setTextColor(getColor(R.color.spotify_green));
+                    }
+
+                    if (totalDurationMs > 3000 && currentProgressMs >= totalDurationMs) {
+                        Log.i(TAG, "Ticker: durata traccia completata, avvio avanzamento automatico");
+                        setPlayingState(false, false);
+                        onTrackCompleted();
                     }
                 }
                 progressHandler.postDelayed(this, 500);
@@ -1165,17 +1257,7 @@ public class MainActivity extends AppCompatActivity implements SpotLitePlayerSer
 
     @Override
     public void onPlaybackStateChanged(boolean isPlaying) {
-        runOnUiThread(() -> {
-            setPlayingState(isPlaying, false);
-            // Se la traccia è terminata e siamo in una playlist, passa automaticamente alla successiva
-            if (!isPlaying && totalDurationMs > 3000 && currentProgressMs >= totalDurationMs - 1500 && !activeQueue.isEmpty()) {
-                if (isRepeat) {
-                    startTrackPlayback(activeQueue.get(activeQueueIndex));
-                } else {
-                    playNextTrack();
-                }
-            }
-        });
+        runOnUiThread(() -> setPlayingState(isPlaying, false));
     }
 
     @Override
@@ -1263,7 +1345,11 @@ public class MainActivity extends AppCompatActivity implements SpotLitePlayerSer
         public void onBindViewHolder(@NonNull ViewHolder holder, int position) {
             AndroidSpotifyClient.SpotifyPlaylist p = list.get(position);
             holder.tvName.setText(p.name());
-            holder.tvDetails.setText(p.trackCount() + " brani • " + (p.isCollaborative() ? "Collaborativa" : "Personale") + " • Tocca per aprire");
+            if ("__LIKED_TRACKS__".equals(p.id())) {
+                holder.tvDetails.setText(p.trackCount() + " brani • La tua raccolta preferiti • Tocca per aprire");
+            } else {
+                holder.tvDetails.setText(p.trackCount() + " brani • " + (p.isCollaborative() ? "Collaborativa" : "Personale") + " • Tocca per aprire");
+            }
             holder.itemView.setOnClickListener(v -> listener.onOpen(p));
             holder.btnPlay.setOnClickListener(v -> listener.onPlay(p));
         }

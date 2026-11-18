@@ -497,6 +497,25 @@ public class AndroidSpotifyClient {
                     if ("null".equals(url)) url = null;
                 }
 
+                // Inserimento della raccolta speciale "💚 Brani preferiti" (GET /v1/me/tracks?limit=1) in cima alla lista
+                int likedCount = 0;
+                try {
+                    String likedResp = makeAuthenticatedRequest("GET", "https://api.spotify.com/v1/me/tracks?limit=1", null);
+                    JSONObject likedJson = new JSONObject(likedResp);
+                    likedCount = likedJson.optInt("total", 0);
+                } catch (Exception ex) {
+                    Log.d(TAG, "Impossibile recuperare conteggio brani preferiti: " + ex.getMessage());
+                }
+                resultList.add(0, new SpotifyPlaylist(
+                        "__LIKED_TRACKS__",
+                        "spotify:collection:tracks",
+                        "💚 Brani preferiti",
+                        currentUserId,
+                        "La tua libreria",
+                        likedCount,
+                        false
+                ));
+
                 callback.onSuccess(resultList);
             } catch (Exception e) {
                 Log.e(TAG, "Errore caricamento playlist: " + e.getMessage());
@@ -505,32 +524,102 @@ public class AndroidSpotifyClient {
         });
     }
 
-    // --- Brani Playlist (GET /items con fallback su /tracks) ---
+    // --- Brani Playlist & Brani Preferiti (GET /items, /tracks, /me/tracks con Paginazione fino a 500 brani) ---
 
     public void fetchPlaylistTracks(String playlistId, ApiCallback<List<SpotifyTrack>> callback) {
         executor.execute(() -> {
             try {
-                String url = "https://api.spotify.com/v1/playlists/" + playlistId + "/items?limit=50";
-                String resp;
-                try {
-                    resp = makeAuthenticatedRequest("GET", url, null);
-                } catch (HttpException e) {
-                    if (e.statusCode == 400 || e.statusCode == 403 || e.statusCode == 404) {
-                        String fallbackUrl = "https://api.spotify.com/v1/playlists/" + playlistId + "/tracks?limit=50";
-                        resp = makeAuthenticatedRequest("GET", fallbackUrl, null);
-                    } else {
-                        throw e;
-                    }
+                if (playlistId != null && (playlistId.equals("__LIKED_TRACKS__") || playlistId.contains("collection"))) {
+                    fetchLikedTracksInternal(callback);
+                    return;
                 }
 
+                String url = "https://api.spotify.com/v1/playlists/" + playlistId + "/items?limit=50";
+                List<SpotifyTrack> results = new ArrayList<>();
+                boolean useFallback = false;
+                final int MAX_TRACKS = 500;
+
+                while (url != null && !url.isBlank() && results.size() < MAX_TRACKS) {
+                    String resp;
+                    try {
+                        resp = makeAuthenticatedRequest("GET", url, null);
+                    } catch (HttpException e) {
+                        if ((e.statusCode == 400 || e.statusCode == 403 || e.statusCode == 404) && !useFallback) {
+                            useFallback = true;
+                            url = "https://api.spotify.com/v1/playlists/" + playlistId + "/tracks?limit=50";
+                            continue;
+                        } else {
+                            throw e;
+                        }
+                    }
+
+                    JSONObject json = new JSONObject(resp);
+                    JSONArray items = json.optJSONArray("items");
+                    if (items != null) {
+                        for (int i = 0; i < items.length() && results.size() < MAX_TRACKS; i++) {
+                            JSONObject itemWrapper = items.getJSONObject(i);
+                            JSONObject t = itemWrapper.optJSONObject("item");
+                            if (t == null) t = itemWrapper.optJSONObject("track");
+                            if (t == null) continue;
+
+                            String id = t.optString("id", "");
+                            String uri = t.optString("uri", "");
+                            String name = t.optString("name", "Traccia senza titolo");
+                            long durationMs = t.optLong("duration_ms", 0);
+                            String previewUrl = t.optString("preview_url", "");
+
+                            String artist = "Artista Sconosciuto";
+                            JSONArray artArr = t.optJSONArray("artists");
+                            if (artArr != null && artArr.length() > 0) {
+                                List<String> names = new ArrayList<>();
+                                for (int a = 0; a < artArr.length(); a++) {
+                                    String n = artArr.getJSONObject(a).optString("name");
+                                    if (!n.isBlank()) names.add(n);
+                                }
+                                if (!names.isEmpty()) artist = String.join(", ", names);
+                            }
+
+                            String album = "";
+                            String coverUrl = "";
+                            JSONObject albumObj = t.optJSONObject("album");
+                            if (albumObj != null) {
+                                album = albumObj.optString("name", "");
+                                JSONArray images = albumObj.optJSONArray("images");
+                                if (images != null && images.length() > 0) {
+                                    coverUrl = images.getJSONObject(0).optString("url", "");
+                                }
+                            }
+
+                            results.add(new SpotifyTrack(id, uri, name, artist, album, durationMs, coverUrl, previewUrl));
+                        }
+                    }
+
+                    url = json.optString("next", null);
+                    if ("null".equals(url)) url = null;
+                }
+                callback.onSuccess(results);
+            } catch (Exception e) {
+                Log.e(TAG, "Errore recupero brani playlist: " + e.getMessage());
+                callback.onError(e.getMessage(), 500);
+            }
+        });
+    }
+
+    private void fetchLikedTracksInternal(ApiCallback<List<SpotifyTrack>> callback) {
+        try {
+            String url = "https://api.spotify.com/v1/me/tracks?limit=50";
+            List<SpotifyTrack> results = new ArrayList<>();
+            final int MAX_TRACKS = 500;
+
+            while (url != null && !url.isBlank() && results.size() < MAX_TRACKS) {
+                String resp = makeAuthenticatedRequest("GET", url, null);
                 JSONObject json = new JSONObject(resp);
                 JSONArray items = json.optJSONArray("items");
-                List<SpotifyTrack> results = new ArrayList<>();
                 if (items != null) {
-                    for (int i = 0; i < items.length(); i++) {
+                    for (int i = 0; i < items.length() && results.size() < MAX_TRACKS; i++) {
                         JSONObject itemWrapper = items.getJSONObject(i);
-                        JSONObject t = itemWrapper.optJSONObject("item");
-                        if (t == null) t = itemWrapper.optJSONObject("track");
+                        JSONObject t = itemWrapper.optJSONObject("track");
+                        if (t == null) t = itemWrapper.optJSONObject("item");
                         if (t == null) continue;
 
                         String id = t.optString("id", "");
@@ -564,12 +653,15 @@ public class AndroidSpotifyClient {
                         results.add(new SpotifyTrack(id, uri, name, artist, album, durationMs, coverUrl, previewUrl));
                     }
                 }
-                callback.onSuccess(results);
-            } catch (Exception e) {
-                Log.e(TAG, "Errore recupero brani playlist: " + e.getMessage());
-                callback.onError(e.getMessage(), 500);
+
+                url = json.optString("next", null);
+                if ("null".equals(url)) url = null;
             }
-        });
+            callback.onSuccess(results);
+        } catch (Exception e) {
+            Log.e(TAG, "Errore recupero brani preferiti: " + e.getMessage());
+            callback.onError(e.getMessage(), 500);
+        }
     }
 
     // --- Dispositivi Connect & Controlli Player ---
