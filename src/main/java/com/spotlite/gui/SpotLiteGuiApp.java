@@ -972,14 +972,17 @@ public class SpotLiteGuiApp extends JFrame implements SpotifyEngine.EngineListen
                 g2.setColor(selected ? Theme.SURFACE_HIGH : Theme.ROW_HOVER);
                 g2.fill(new RoundRectangle2D.Float(0, 2, w - 4, h - 4, 12, 12));
             }
-            paintCover(g2, value.imageUrl(), 8, 8, h - 16, 6, playlistList);
+            boolean liked = SpotifyApiClient.isLikedTracks(value.id());
+            if (liked) paintLikedCover(g2, 8, 8, h - 16, 6);
+            else paintCover(g2, value.imageUrl(), 8, 8, h - 16, 6, playlistList);
             int tx = h + 4;
             g2.setFont(Theme.BODY_BOLD);
             g2.setColor(selected ? Theme.ACCENT : Theme.TEXT);
             drawClipped(g2, value.name(), tx, h / 2 - 3, w - tx - 10);
             g2.setFont(Theme.SMALL);
             g2.setColor(Theme.TEXT_2);
-            String info = value.totalTracks() + " brani · " + (value.isCollaborative() ? "Collaborativa" : value.ownerName());
+            String info = value.totalTracks() + " brani · " + (liked ? "La tua raccolta"
+                    : value.isCollaborative() ? "Collaborativa" : value.ownerName());
             drawClipped(g2, info, tx, h / 2 + 15, w - tx - 10);
             g2.dispose();
         }
@@ -1027,9 +1030,11 @@ public class SpotLiteGuiApp extends JFrame implements SpotifyEngine.EngineListen
 
     private void loadPlaylistTracks(UserPlaylist pl) {
         selectedPlaylist = pl;
-        plCover.setUrl(pl.imageUrl());
+        boolean liked = SpotifyApiClient.isLikedTracks(pl.id());
+        if (liked) plCover.setLiked(true); else plCover.setUrl(pl.imageUrl());
         plName.setText(pl.name());
-        plInfo.setText((pl.isCollaborative() ? "Collaborativa · " : "Di " + pl.ownerName() + " · ") + pl.totalTracks() + " brani");
+        String owner = liked ? "La tua raccolta · " : pl.isCollaborative() ? "Collaborativa · " : "Di " + pl.ownerName() + " · ";
+        plInfo.setText(owner + pl.totalTracks() + " brani");
         plStatus.setText("Caricamento dei brani…");
         plTracksModel.setTracks(List.of());
         plPlayAll.setEnabled(false);
@@ -1042,11 +1047,15 @@ public class SpotLiteGuiApp extends JFrame implements SpotifyEngine.EngineListen
                     if (selectedPlaylist != pl) return;
                     plTracksModel.setTracks(tracks);
                     long totalMs = tracks.stream().mapToLong(SearchResultItem::durationMs).sum();
-                    plInfo.setText((pl.isCollaborative() ? "Collaborativa · " : "Di " + pl.ownerName() + " · ")
-                            + tracks.size() + " brani · " + humanDuration(totalMs));
-                    plStatus.setText(tracks.isEmpty() ? "Questa playlist non contiene brani riproducibili." : "");
+                    int shown = Math.max(tracks.size(), Math.min(pl.totalTracks(), SpotifyApiClient.MAX_PLAYLIST_TRACKS));
+                    plInfo.setText(owner + (tracks.size() < shown ? tracks.size() + " di " + pl.totalTracks() : String.valueOf(tracks.size()))
+                            + " brani · " + humanDuration(totalMs));
+                    plStatus.setText(tracks.isEmpty()
+                            ? (liked ? "Non hai ancora brani tra i preferiti." : "Questa playlist non contiene brani riproducibili.")
+                            : (tracks.size() >= SpotifyApiClient.MAX_PLAYLIST_TRACKS && pl.totalTracks() > tracks.size()
+                                ? "Mostrati i primi " + tracks.size() + " brani." : ""));
                     plPlayAll.setEnabled(!tracks.isEmpty());
-                    if ((pl.imageUrl() == null || pl.imageUrl().isBlank()) && !tracks.isEmpty()) plCover.setUrl(tracks.get(0).imageUrl());
+                    if (!liked && (pl.imageUrl() == null || pl.imageUrl().isBlank()) && !tracks.isEmpty()) plCover.setUrl(tracks.get(0).imageUrl());
                 });
             } catch (SpotifyApiException ex) {
                 SwingUtilities.invokeLater(() -> plStatus.setText("Errore " + ex.getStatusCode() + ": " + ex.getMessage()));
@@ -1863,6 +1872,23 @@ public class SpotLiteGuiApp extends JFrame implements SpotifyEngine.EngineListen
             g2.setColor(Theme.TEXT_2);
             drawClipped(g2, t.artist(), tx, h / 2 + 15, getWidth() - tx - 10);
         }
+    }
+
+    /** Copertina della raccolta "Brani preferiti": gradiente viola→verde con cuore bianco. */
+    private static void paintLikedCover(Graphics2D g2, int x, int y, int size, int radius) {
+        Shape oldClip = g2.getClip();
+        RoundRectangle2D shape = new RoundRectangle2D.Float(x, y, size, size, radius * 2, radius * 2);
+        g2.clip(shape);
+        g2.setPaint(new GradientPaint(x, y, new Color(0x4B2BD6), x + size, y + size, new Color(0x1ED760)));
+        g2.fill(shape);
+        int is = (int) (size * 0.42);
+        Graphics2D gi = (Graphics2D) g2.create();
+        gi.translate(x + (size - is) / 2.0, y + (size - is) / 2.0);
+        gi.scale(is / 24.0, is / 24.0);
+        gi.setColor(Color.WHITE);
+        Icons.paint(gi, Icons.Type.HEART, Color.WHITE);
+        gi.dispose();
+        g2.setClip(oldClip);
     }
 
     /** Disegna una copertina dalla cache (caricandola in background se necessario). */

@@ -375,6 +375,52 @@ public class SpotifyApiClient {
 
     // --- Playlist dell'Utente (Paginazione & Filtraggio per owner.id) ---
 
+    /** Id fittizio della raccolta "Brani preferiti" mostrata in cima alla libreria. */
+    public static final String LIKED_TRACKS_ID = "__LIKED_TRACKS__";
+    /** Numero massimo di brani caricati per playlist / raccolta (paginazione da 50). */
+    public static final int MAX_PLAYLIST_TRACKS = 1000;
+
+    public static boolean isLikedTracks(String playlistIdOrUri) {
+        return playlistIdOrUri != null
+                && (playlistIdOrUri.equals(LIKED_TRACKS_ID) || playlistIdOrUri.endsWith(":collection")
+                || playlistIdOrUri.contains("collection:tracks"));
+    }
+
+    /** URI di contesto Spotify Connect della raccolta "Brani preferiti" dell'utente. */
+    public static String likedTracksUri(String userId) {
+        return "spotify:user:" + userId + ":collection";
+    }
+
+    /**
+     * Numero di brani di una playlist: lo schema di febbraio 2026 lo espone in "items.total",
+     * quello precedente in "tracks.total".
+     */
+    public static int playlistTrackCount(JsonHelper.JsonObject item) {
+        JsonHelper.JsonObject itemsRef = item.getObject("items");
+        int total = itemsRef != null ? itemsRef.getInt("total", 0) : 0;
+        if (total == 0) {
+            JsonHelper.JsonObject tracksRef = item.getObject("tracks");
+            if (tracksRef != null) total = tracksRef.getInt("total", 0);
+        }
+        if (total == 0) total = item.getInt("total_tracks", 0);
+        return total;
+    }
+
+    /** Numero di brani salvati tra i preferiti (GET /v1/me/tracks?limit=1 → total); -1 se non disponibile. */
+    public int fetchLikedTracksCount(String accessToken) {
+        try {
+            HttpRequest.Builder builder = HttpRequest.newBuilder()
+                    .uri(URI.create("https://api.spotify.com/v1/me/tracks?limit=1"))
+                    .GET()
+                    .timeout(Duration.ofSeconds(10));
+            JsonHelper.JsonObject json = JsonHelper.parseObject(executeWithRetry(builder, accessToken).body());
+            return json != null ? json.getInt("total", 0) : 0;
+        } catch (Exception e) {
+            logger.warn("[LIKED TRACKS] Conteggio brani preferiti non disponibile: {}", e.getMessage());
+            return -1;
+        }
+    }
+
     public List<UserPlaylist> fetchUserPlaylists(String accessToken, String currentUserId, boolean includeCollaborative)
             throws IOException, InterruptedException, SpotifyApiException {
 
@@ -416,9 +462,7 @@ public class SpotifyApiClient {
                     boolean isCollaborative = item.getBoolean("collaborative", false);
                     boolean isPublic = item.getBoolean("public", true);
 
-                    int total = 0;
-                    JsonHelper.JsonObject tracksRef = item.getObject("tracks");
-                    if (tracksRef != null) total = tracksRef.getInt("total", 0);
+                    int total = playlistTrackCount(item);
 
                     String ownerId = "";
                     String ownerName = "Spotify";
@@ -448,6 +492,13 @@ public class SpotifyApiClient {
         }
 
         logger.info("[PLAYLISTS LOADED] Recuperate {} playlist create dall'utente (dopo filtraggio owner.id)", filteredPlaylists.size());
+
+        // Raccolta "Brani preferiti" sempre in cima (come nel client Android)
+        int likedCount = fetchLikedTracksCount(accessToken);
+        if (likedCount >= 0) {
+            filteredPlaylists.add(0, new UserPlaylist(LIKED_TRACKS_ID, likedTracksUri(currentUserId), "Brani preferiti",
+                    "I brani a cui hai messo Mi piace", likedCount, currentUserId, "La tua raccolta", false, false, ""));
+        }
         return filteredPlaylists;
     }
 
@@ -456,44 +507,54 @@ public class SpotifyApiClient {
     public List<SearchResultItem> fetchPlaylistTracks(String accessToken, String playlistId)
             throws IOException, InterruptedException, SpotifyApiException {
 
-        String url = "https://api.spotify.com/v1/playlists/" + playlistId + "/items?limit=50";
-        logger.info("[API ACTION] Recupero brani della playlist '{}' tramite GET /items", playlistId);
-
-        HttpRequest.Builder builder = HttpRequest.newBuilder()
-                .uri(URI.create(url))
-                .GET()
-                .timeout(Duration.ofSeconds(12));
-
-        HttpResponse<String> resp;
-        try {
-            resp = executeWithRetry(builder, accessToken);
-        } catch (SpotifyApiException e) {
-            if (e.getStatusCode() == 404) {
-                logger.warn("[PLAYLIST FALLBACK] /items ha restituito 404 per playlist {}. Fallback su /tracks...", playlistId);
-                String fallbackUrl = "https://api.spotify.com/v1/playlists/" + playlistId + "/tracks?limit=50";
-                HttpRequest.Builder fbBuilder = HttpRequest.newBuilder().uri(URI.create(fallbackUrl)).GET().timeout(Duration.ofSeconds(12));
-                resp = executeWithRetry(fbBuilder, accessToken);
-            } else {
-                throw e;
-            }
-        }
+        boolean liked = isLikedTracks(playlistId);
+        String url = liked
+                ? "https://api.spotify.com/v1/me/tracks?limit=50"
+                : "https://api.spotify.com/v1/playlists/" + playlistId + "/items?limit=50";
+        logger.info("[API ACTION] Recupero brani di '{}'", liked ? "Brani preferiti" : playlistId);
 
         List<SearchResultItem> results = new ArrayList<>();
-        JsonHelper.JsonObject json = JsonHelper.parseObject(resp.body());
-        if (json != null) {
+        boolean triedFallback = liked;
+        while (url != null && results.size() < MAX_PLAYLIST_TRACKS) {
+            HttpRequest.Builder builder = HttpRequest.newBuilder()
+                    .uri(URI.create(url))
+                    .GET()
+                    .timeout(Duration.ofSeconds(12));
+
+            HttpResponse<String> resp;
+            try {
+                resp = executeWithRetry(builder, accessToken);
+            } catch (SpotifyApiException e) {
+                int code = e.getStatusCode();
+                if (!triedFallback && results.isEmpty() && (code == 404 || code == 400 || code == 403)) {
+                    logger.warn("[PLAYLIST FALLBACK] /items ha restituito {} per playlist {}. Fallback su /tracks...", code, playlistId);
+                    triedFallback = true;
+                    url = "https://api.spotify.com/v1/playlists/" + playlistId + "/tracks?limit=50";
+                    continue;
+                }
+                throw e;
+            }
+
+            JsonHelper.JsonObject json = JsonHelper.parseObject(resp.body());
+            if (json == null) break;
             JsonHelper.JsonArray items = json.getArray("items");
             if (items != null) {
                 for (Object o : items) {
+                    if (results.size() >= MAX_PLAYLIST_TRACKS) break;
                     if (o instanceof JsonHelper.JsonObject itemWrapper) {
                         JsonHelper.JsonObject track = itemWrapper.getObject("item");
                         if (track == null) track = itemWrapper.getObject("track");
                         if (track == null) continue;
+                        String uri = track.getString("uri", "");
+                        if (uri == null || uri.isBlank() || uri.startsWith("spotify:local:")) continue;
                         results.add(parseTrackItem(track));
                     }
                 }
             }
+            Object next = json.get("next");
+            url = (next == null || next.toString().isBlank() || next.toString().equalsIgnoreCase("null")) ? null : next.toString();
         }
-        logger.info("[TRACKS LOADED] Caricati {} brani per la playlist {}", results.size(), playlistId);
+        logger.info("[TRACKS LOADED] Caricati {} brani per {}", results.size(), liked ? "Brani preferiti" : "la playlist " + playlistId);
         return results;
     }
 

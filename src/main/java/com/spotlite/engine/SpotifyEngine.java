@@ -669,11 +669,10 @@ public class SpotifyEngine {
 
         SpotifyApiClient.PlayerCommandResult res;
         if (playlistUri != null && !playlistUri.isBlank()) {
-            String normUri = playlistUri.startsWith("spotify:playlist:") ? playlistUri : "spotify:playlist:" + playlistUri;
+            String normUri = toContextUri(playlistUri);
             res = apiClient.play(token, devId, normUri, null, item.uri(), (index >= 0 ? index : null));
             if (!res.success() && playlistTracks != null && !playlistTracks.isEmpty()) {
-                List<String> uris = playlistTracks.stream().map(SearchResultItem::uri).filter(u -> u != null && !u.isBlank()).toList();
-                res = apiClient.play(token, devId, null, uris, null, Math.max(0, index));
+                res = apiClient.play(token, devId, null, uriWindow(playlistTracks, Math.max(0, index)), null, 0);
             }
         } else {
             res = apiClient.play(token, devId, null, List.of(item.uri()), null, null);
@@ -685,7 +684,7 @@ public class SpotifyEngine {
             if (transferred) {
                 try { Thread.sleep(300); } catch (InterruptedException ignored) {}
                 if (playlistUri != null && !playlistUri.isBlank()) {
-                    String normUri = playlistUri.startsWith("spotify:playlist:") ? playlistUri : "spotify:playlist:" + playlistUri;
+                    String normUri = toContextUri(playlistUri);
                     res = apiClient.play(token, devId, normUri, null, item.uri(), (index >= 0 ? index : null));
                 } else {
                     res = apiClient.play(token, devId, null, List.of(item.uri()), null, null);
@@ -714,6 +713,25 @@ public class SpotifyEngine {
         return PlayResult.error("Impossibile avviare: " + res.message(), res.statusCode());
     }
 
+    /**
+     * URI di contesto per Spotify Connect: gli URI completi (playlist, album, raccolta
+     * "Brani preferiti" spotify:user:...:collection) restano invariati, un id nudo è una playlist.
+     */
+    private String toContextUri(String playlistUri) {
+        if (playlistUri == null || playlistUri.isBlank()) return null;
+        if (SpotifyApiClient.isLikedTracks(playlistUri) && !playlistUri.startsWith("spotify:")) {
+            return SpotifyApiClient.likedTracksUri(currentUserId);
+        }
+        return playlistUri.startsWith("spotify:") ? playlistUri : "spotify:playlist:" + playlistUri;
+    }
+
+    /** Finestra di al massimo 100 URI a partire dal brano scelto (limite del body di /me/player/play). */
+    private static List<String> uriWindow(List<SearchResultItem> tracks, int fromIndex) {
+        int from = Math.min(Math.max(0, fromIndex), Math.max(0, tracks.size() - 1));
+        return tracks.subList(from, Math.min(tracks.size(), from + 100)).stream()
+                .map(SearchResultItem::uri).filter(u -> u != null && !u.isBlank()).toList();
+    }
+
     public PlayResult playPlaylist(String playlistUri, List<SearchResultItem> playlistTracks) {
         recordCurrentTrackIfEligible();
         String token = getAccessToken();
@@ -727,14 +745,12 @@ public class SpotifyEngine {
             return PlayResult.noDevice("Nessun dispositivo Spotify Connect attivo. È stato aperto il Web Connect Player nel browser.");
         }
 
-        String contextUri = (playlistUri != null && playlistUri.startsWith("spotify:playlist:"))
-                ? playlistUri
-                : "spotify:playlist:" + playlistUri;
+        String contextUri = toContextUri(playlistUri);
 
         SpotifyApiClient.PlayerCommandResult res = apiClient.play(token, devId, contextUri, null, null, 0);
 
         if (!res.success() && playlistTracks != null && !playlistTracks.isEmpty()) {
-            List<String> uris = playlistTracks.stream().map(SearchResultItem::uri).filter(u -> u != null && !u.isBlank()).toList();
+            List<String> uris = uriWindow(playlistTracks, 0);
             if (!uris.isEmpty()) {
                 res = apiClient.play(token, devId, null, uris, null, 0);
             }

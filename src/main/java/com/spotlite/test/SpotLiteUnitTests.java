@@ -168,6 +168,22 @@ public class SpotLiteUnitTests {
             System.err.println("[FAIL] Test 10: Directory log non valida");
         }
 
+        // Test 11: Conteggio brani playlist con lo schema Web API 2026 ("items.total") e legacy ("tracks.total")
+        total++;
+        int newSchema = com.spotlite.api.SpotifyApiClient.playlistTrackCount(
+                JsonHelper.parseObject("{\"id\":\"a\",\"items\":{\"href\":\"x\",\"total\":42}}"));
+        int legacySchema = com.spotlite.api.SpotifyApiClient.playlistTrackCount(
+                JsonHelper.parseObject("{\"id\":\"b\",\"tracks\":{\"href\":\"x\",\"total\":17}}"));
+        boolean likedId = com.spotlite.api.SpotifyApiClient.isLikedTracks(com.spotlite.api.SpotifyApiClient.LIKED_TRACKS_ID)
+                && com.spotlite.api.SpotifyApiClient.isLikedTracks("spotify:user:abc:collection")
+                && !com.spotlite.api.SpotifyApiClient.isLikedTracks("37i9dQZF1DXcBWIGoYBM5M");
+        if (newSchema == 42 && legacySchema == 17 && likedId) {
+            System.out.println("[PASS] Test 11: Conteggio brani playlist (items.total / tracks.total) e id Brani preferiti");
+            passed++;
+        } else {
+            System.err.println("[FAIL] Test 11: conteggio " + newSchema + "/" + legacySchema + ", liked=" + likedId);
+        }
+
         System.out.println("====================================================");
         System.out.printf("  Esito Test: %d/%d superati con successo!%n", passed, total);
         System.out.println("====================================================");
