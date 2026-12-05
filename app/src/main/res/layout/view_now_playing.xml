@@ -46,12 +46,22 @@
                     android:textSize="14sp" />
             </LinearLayout>
 
+            <ImageButton
+                android:id="@+id/btnQueue"
+                android:layout_width="44dp"
+                android:layout_height="44dp"
+                android:layout_marginStart="8dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="Coda di riproduzione"
+                android:src="@drawable/ic_queue"
+                app:tint="@color/sl_text" />
+
             <com.google.android.material.button.MaterialButton
                 android:id="@+id/btnSelectDevice"
                 style="@style/Widget.Material3.Button.TonalButton.Icon"
                 android:layout_width="wrap_content"
                 android:layout_height="40dp"
-                android:layout_marginStart="12dp"
+                android:layout_marginStart="4dp"
                 android:contentDescription="@string/cd_devices"
                 android:insetTop="0dp"
                 android:insetBottom="0dp"

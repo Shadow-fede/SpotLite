@@ -59,6 +59,7 @@ public class SpotLiteGuiApp extends JFrame implements SpotifyEngine.EngineListen
     private final JPanel pages = new JPanel(cards);
     private AmbientPanel ambient;
     private final List<Ui.NavItem> navItems = new ArrayList<>();
+    private final List<String> navIds = new ArrayList<>();
     private String currentPage = "NOW";
     private ToastLayer toastLayer;
 
@@ -75,6 +76,21 @@ public class SpotLiteGuiApp extends JFrame implements SpotifyEngine.EngineListen
     private Ui.SeekBar barSeek, barVolume;
     private JLabel barTime, barDuration, barDeviceLabel;
     private int volumeBeforeMute = 50;
+    private JLabel barVolumePct;
+    private Ui.IconButton barQueue;
+    private Timer volumeSendTimer;
+    /** Volume scelto nell'interfaccia e non ancora inviato al motore (-1 = nessuno). */
+    private volatile int pendingVolumeUiPct = -1;
+    private volatile int volumeSeq = 0;
+
+    // Coda
+    private final TrackTableModel queueModel = new TrackTableModel();
+    private JTable queueTable;
+    private Ui.CoverView queueCurrentCover;
+    private JLabel queueCurrentTitle, queueCurrentArtist, queueStatus;
+    private int queueGeneration = 0;
+    private long lastQueueRefresh = 0;
+    private Timer queueRefreshTimer;
 
     // In riproduzione
     private Ui.CoverView npCover;
@@ -160,6 +176,7 @@ public class SpotLiteGuiApp extends JFrame implements SpotifyEngine.EngineListen
 
         pages.setOpaque(false);
         pages.add(buildNowPlayingPage(), "NOW");
+        pages.add(buildQueuePage(), "QUEUE");
         pages.add(buildLibraryPage(), "LIBRARY");
         pages.add(buildSearchPage(), "SEARCH");
         pages.add(buildWrappedPage(), "WRAPPED");
@@ -196,6 +213,14 @@ public class SpotLiteGuiApp extends JFrame implements SpotifyEngine.EngineListen
         im.put(KeyStroke.getKeyStroke(KeyEvent.VK_RIGHT, InputEvent.CTRL_DOWN_MASK), "next");
         im.put(KeyStroke.getKeyStroke(KeyEvent.VK_LEFT, InputEvent.CTRL_DOWN_MASK), "prev");
         im.put(KeyStroke.getKeyStroke(KeyEvent.VK_F, InputEvent.CTRL_DOWN_MASK), "search");
+        im.put(KeyStroke.getKeyStroke(KeyEvent.VK_UP, InputEvent.CTRL_DOWN_MASK), "volUp");
+        im.put(KeyStroke.getKeyStroke(KeyEvent.VK_DOWN, InputEvent.CTRL_DOWN_MASK), "volDown");
+        am.put("volUp", new AbstractAction() {
+            @Override public void actionPerformed(ActionEvent e) { applyVolume(currentUiVolume() + 5); }
+        });
+        am.put("volDown", new AbstractAction() {
+            @Override public void actionPerformed(ActionEvent e) { applyVolume(currentUiVolume() - 5); }
+        });
         am.put("toggle", new AbstractAction() {
             @Override public void actionPerformed(ActionEvent e) {
                 Component f = KeyboardFocusManager.getCurrentKeyboardFocusManager().getFocusOwner();
@@ -221,13 +246,14 @@ public class SpotLiteGuiApp extends JFrame implements SpotifyEngine.EngineListen
     private void showPage(String id) {
         currentPage = id;
         cards.show(pages, id);
-        String[] ids = {"NOW", "LIBRARY", "SEARCH", "WRAPPED", "DEVICES", "SETTINGS"};
-        for (int i = 0; i < navItems.size(); i++) navItems.get(i).setSelected(ids[i].equals(id));
+        for (int i = 0; i < navItems.size(); i++) navItems.get(i).setSelected(navIds.get(i).equals(id));
+        if (barQueue != null) barQueue.setActive("QUEUE".equals(id));
         ambient.setStrength("NOW".equals(id) ? 1f : 0.45f);
         switch (id) {
             case "LIBRARY" -> { if (playlistModel.isEmpty() && engine.getAccessToken() != null) reloadPlaylists(); }
             case "WRAPPED" -> refreshWrapped();
             case "DEVICES" -> refreshDevices();
+            case "QUEUE" -> refreshQueue(true);
             default -> { }
         }
     }
@@ -297,6 +323,7 @@ public class SpotLiteGuiApp extends JFrame implements SpotifyEngine.EngineListen
         side.add(menu);
 
         addNav(side, Icons.Type.NOW_PLAYING, "In ascolto", "NOW");
+        addNav(side, Icons.Type.QUEUE, "Coda", "QUEUE");
         addNav(side, Icons.Type.LIBRARY, "Libreria", "LIBRARY");
         addNav(side, Icons.Type.SEARCH, "Cerca", "SEARCH");
         addNav(side, Icons.Type.WRAPPED, "Wrapped", "WRAPPED");
@@ -359,6 +386,7 @@ public class SpotLiteGuiApp extends JFrame implements SpotifyEngine.EngineListen
     private void addNav(JPanel side, Icons.Type icon, String label, String page) {
         Ui.NavItem item = new Ui.NavItem(icon, label, () -> showPage(page));
         navItems.add(item);
+        navIds.add(page);
         side.add(item);
         side.add(Box.createVerticalStrut(2));
     }
@@ -460,34 +488,54 @@ public class SpotLiteGuiApp extends JFrame implements SpotifyEngine.EngineListen
         center.add(controls, BorderLayout.CENTER);
         center.add(seekWrap, BorderLayout.SOUTH);
 
-        // Destra: dispositivo + volume
-        JPanel right = Ui.transparent(new FlowLayout(FlowLayout.RIGHT, 6, 14));
-        right.setPreferredSize(new Dimension(300, 64));
-        barDeviceLabel = Ui.label("", Theme.SMALL_BOLD, Theme.ACCENT);
+        // Destra: coda, dispositivi e volume (riga superiore) + dispositivo attivo (riga inferiore).
+        // Larghezze fisse: il cursore del volume resta sempre visibile anche con nomi di dispositivo lunghi.
+        JPanel right = Ui.transparent(new GridBagLayout());
+        right.setPreferredSize(new Dimension(320, 64));
+        barQueue = new Ui.IconButton(Icons.Type.QUEUE, 34, 18, "Coda di riproduzione");
+        barQueue.setShowDot(false);
+        barQueue.addActionListener(e -> showPage("QUEUE".equals(currentPage) ? "NOW" : "QUEUE"));
         barDevices = new Ui.IconButton(Icons.Type.DEVICES, 34, 18, "Dispositivi Spotify Connect");
         barDevices.setShowDot(false);
         barDevices.addActionListener(e -> showDevicePopup(barDevices));
         barVolumeIcon = new Ui.IconButton(Icons.Type.VOLUME, 34, 18, "Disattiva/attiva audio");
         barVolumeIcon.addActionListener(e -> {
-            int cur = (int) Math.round(barVolume.getValue() * 100);
-            int target = cur > 0 ? 0 : Math.max(10, volumeBeforeMute);
-            if (cur > 0) volumeBeforeMute = cur;
-            barVolume.setValue(target / 100.0);
-            updateVolumeIcon(target);
-            run(() -> engine.setVolume((int) (target / 100.0 * 65535)));
+            int cur = currentUiVolume();
+            if (cur > 0) {
+                volumeBeforeMute = cur;
+                applyVolume(0);
+            } else {
+                applyVolume(Math.max(10, volumeBeforeMute));
+            }
         });
         barVolume = new Ui.SeekBar(4);
-        barVolume.setPreferredSize(new Dimension(110, 18));
-        barVolume.setOnDrag(f -> updateVolumeIcon((int) Math.round(f * 100)));
-        barVolume.setOnCommit(f -> {
+        Dimension volSize = new Dimension(120, 18);
+        barVolume.setPreferredSize(volSize);
+        barVolume.setMinimumSize(volSize);
+        barVolume.setToolTipText("Volume: trascina, usa la rotella del mouse o Ctrl+↑ / Ctrl+↓");
+        barVolume.setOnDrag(f -> {
             int pct = (int) Math.round(f * 100);
             updateVolumeIcon(pct);
-            run(() -> engine.setVolume((int) (pct / 100.0 * 65535)));
+            barVolumePct.setText(pct + "%");
         });
-        right.add(barDeviceLabel);
-        right.add(barDevices);
-        right.add(barVolumeIcon);
-        right.add(barVolume);
+        barVolume.setOnCommit(f -> applyVolume((int) Math.round(f * 100)));
+        barVolumePct = Ui.label("50%", Theme.SMALL, Theme.TEXT_2);
+        Dimension pctSize = new Dimension(38, 16);
+        barVolumePct.setPreferredSize(pctSize);
+        barVolumePct.setMinimumSize(pctSize);
+        barDeviceLabel = Ui.shrinkable(Ui.label("", Theme.CAPTION, Theme.ACCENT));
+        barDeviceLabel.setHorizontalAlignment(SwingConstants.RIGHT);
+
+        JPanel volumeRow = Ui.transparent(new FlowLayout(FlowLayout.RIGHT, 4, 0));
+        volumeRow.add(barQueue);
+        volumeRow.add(barDevices);
+        volumeRow.add(barVolumeIcon);
+        volumeRow.add(barVolume);
+        volumeRow.add(barVolumePct);
+        GridBagConstraints rc = new GridBagConstraints();
+        rc.gridx = 0; rc.weightx = 1; rc.fill = GridBagConstraints.HORIZONTAL; rc.anchor = GridBagConstraints.EAST;
+        rc.gridy = 0; right.add(volumeRow, rc);
+        rc.gridy = 1; rc.insets = new Insets(2, 0, 0, 42); right.add(barDeviceLabel, rc);
 
         bar.add(left, BorderLayout.WEST);
         bar.add(center, BorderLayout.CENTER);
@@ -497,6 +545,34 @@ public class SpotLiteGuiApp extends JFrame implements SpotifyEngine.EngineListen
 
     private void updateVolumeIcon(int pct) {
         barVolumeIcon.setAltType(pct <= 0 ? Icons.Type.VOLUME_MUTE : null);
+    }
+
+    private int currentUiVolume() {
+        return (int) Math.round(barVolume.getValue() * 100);
+    }
+
+    /**
+     * Aggiorna subito cursore, percentuale e icona, poi invia il volume al motore con un breve ritardo:
+     * rotella e tasti generano molti eventi ravvicinati, ma a Spotify arriva solo l'ultimo valore.
+     */
+    private void applyVolume(int pct) {
+        int p = Math.max(0, Math.min(100, pct));
+        barVolume.setValue(p / 100.0);
+        barVolumePct.setText(p + "%");
+        updateVolumeIcon(p);
+        pendingVolumeUiPct = p;
+        int seq = ++volumeSeq;
+        if (volumeSendTimer == null) {
+            volumeSendTimer = new Timer(200, null);
+            volumeSendTimer.setRepeats(false);
+        }
+        for (var l : volumeSendTimer.getActionListeners()) volumeSendTimer.removeActionListener(l);
+        volumeSendTimer.addActionListener(e -> actions.submit(() -> {
+            PlayResult r = engine.setVolume((int) Math.round(p / 100.0 * 65535));
+            if (seq == volumeSeq) pendingVolumeUiPct = -1;
+            if (!r.success()) toast(r.message(), r.noDevice() ? Theme.WARNING : Theme.ERROR);
+        }));
+        volumeSendTimer.restart();
     }
 
     private void showDevicePopup(Component invoker) {
@@ -650,6 +726,127 @@ public class SpotLiteGuiApp extends JFrame implements SpotifyEngine.EngineListen
             }
         });
         return page;
+    }
+
+    // =====================================================================================
+    // Pagina: Coda
+    // =====================================================================================
+
+    private JComponent buildQueuePage() {
+        JPanel page = Ui.transparent(new BorderLayout(0, 14));
+        page.setBorder(new EmptyBorder(28, 32, 16, 32));
+
+        JPanel head = Ui.transparent(new BorderLayout(12, 0));
+        JPanel titles = Ui.transparent(new GridLayout(2, 1, 0, 4));
+        titles.add(Ui.label("Coda", Theme.H1, Theme.TEXT));
+        queueStatus = Ui.shrinkable(Ui.label("", Theme.SMALL, Theme.TEXT_2));
+        titles.add(queueStatus);
+        head.add(titles, BorderLayout.CENTER);
+        Ui.IconButton refresh = new Ui.IconButton(Icons.Type.REFRESH, 34, 18, "Aggiorna la coda");
+        refresh.addActionListener(e -> refreshQueue(true));
+        JPanel refreshWrap = Ui.transparent(new FlowLayout(FlowLayout.RIGHT, 0, 6));
+        refreshWrap.add(refresh);
+        head.add(refreshWrap, BorderLayout.EAST);
+
+        Ui.RoundedPanel nowCard = new Ui.RoundedPanel(new BorderLayout(16, 0), Theme.SURFACE, 16);
+        nowCard.setBorderColor(Theme.OUTLINE);
+        nowCard.setBorder(new EmptyBorder(14, 14, 14, 18));
+        queueCurrentCover = new Ui.CoverView(64, 8);
+        nowCard.add(queueCurrentCover, BorderLayout.WEST);
+        JPanel nowText = Ui.transparent(new GridBagLayout());
+        GridBagConstraints c = new GridBagConstraints();
+        c.gridx = 0; c.anchor = GridBagConstraints.WEST; c.fill = GridBagConstraints.HORIZONTAL; c.weightx = 1;
+        c.gridy = 0; nowText.add(Ui.overline("In riproduzione"), c);
+        queueCurrentTitle = Ui.shrinkable(Ui.label("Nessun brano in riproduzione", Theme.font(Font.BOLD, 18), Theme.ACCENT));
+        c.gridy = 1; c.insets = new Insets(4, 0, 0, 0); nowText.add(queueCurrentTitle, c);
+        queueCurrentArtist = Ui.shrinkable(Ui.label("", Theme.BODY, Theme.TEXT_2));
+        c.gridy = 2; c.insets = new Insets(2, 0, 0, 0); nowText.add(queueCurrentArtist, c);
+        nowCard.add(nowText, BorderLayout.CENTER);
+
+        JLabel nextLabel = Ui.overline("Prossimi brani");
+        nextLabel.setBorder(new EmptyBorder(8, 2, 0, 0));
+        JPanel top = Ui.transparent(new BorderLayout(0, 16));
+        top.add(head, BorderLayout.NORTH);
+        top.add(nowCard, BorderLayout.CENTER);
+        top.add(nextLabel, BorderLayout.SOUTH);
+
+        // Doppio clic: salta in avanti fino al brano scelto mantenendo il resto della coda
+        queueTable = createTrackTable(queueModel, row -> {
+            if (row < 0 || row >= queueModel.getRowCount()) return;
+            int skip = row + 1;
+            queueStatus.setText("Passaggio al brano scelto…");
+            runPlay(() -> engine.skipForward(skip));
+        }, true);
+
+        page.add(top, BorderLayout.NORTH);
+        page.add(Theme.scroll(queueTable), BorderLayout.CENTER);
+        return page;
+    }
+
+    private void showQueueCurrent(SearchResultItem item) {
+        if (item == null) {
+            queueCurrentCover.setUrl(null);
+            queueCurrentTitle.setText("Nessun brano in riproduzione");
+            queueCurrentArtist.setText("");
+        } else {
+            queueCurrentCover.setUrl(item.imageUrl());
+            queueCurrentTitle.setText(item.title());
+            queueCurrentArtist.setText(item.artist() + (item.album() == null || item.album().isBlank() ? "" : " · " + item.album()));
+        }
+    }
+
+    /** Aggiorna la coda dopo un breve ritardo (Spotify aggiorna la coda qualche istante dopo il cambio brano). */
+    private void scheduleQueueRefresh(int delayMs) {
+        if (queueRefreshTimer == null) {
+            queueRefreshTimer = new Timer(delayMs, e -> { if ("QUEUE".equals(currentPage)) refreshQueue(false); });
+            queueRefreshTimer.setRepeats(false);
+        }
+        queueRefreshTimer.setInitialDelay(delayMs);
+        queueRefreshTimer.restart();
+    }
+
+    private void refreshQueue(boolean manual) {
+        if (queueStatus == null) return;
+        String token = engine.getAccessToken();
+        lastQueueRefresh = System.currentTimeMillis();
+        if (token == null) {
+            queueGeneration++;
+            queueModel.setTracks(List.of());
+            showQueueCurrent(null);
+            queueStatus.setText("Accedi a Spotify dalla pagina Impostazioni per vedere la coda.");
+            return;
+        }
+        int gen = ++queueGeneration;
+        if (manual || queueModel.getRowCount() == 0) queueStatus.setText("Aggiornamento della coda…");
+        actions.submit(() -> {
+            try {
+                SpotifyApiClient.QueueSnapshot q = engine.getApiClient().fetchQueue(token);
+                SwingUtilities.invokeLater(() -> {
+                    if (gen != queueGeneration) return;
+                    showQueueCurrent(q.current());
+                    queueModel.setTracks(q.upcoming());
+                    if (q.current() == null && q.upcoming().isEmpty()) {
+                        queueStatus.setText("La coda è vuota: avvia una playlist, un album o un brano.");
+                    } else {
+                        long totalMs = q.upcoming().stream().mapToLong(SearchResultItem::durationMs).sum();
+                        queueStatus.setText(q.upcoming().size() + " brani in coda · " + humanDuration(totalMs)
+                                + " · doppio clic su un brano per passarci subito");
+                    }
+                });
+            } catch (SpotifyApiException ex) {
+                SwingUtilities.invokeLater(() -> {
+                    if (gen != queueGeneration) return;
+                    queueStatus.setText(ex.getStatusCode() == 404 || ex.getStatusCode() == 204
+                            ? "Nessun dispositivo attivo: avvia la riproduzione per vedere la coda."
+                            : "Errore " + ex.getStatusCode() + ": " + ex.getMessage());
+                });
+            } catch (Exception ex) {
+                SwingUtilities.invokeLater(() -> {
+                    if (gen != queueGeneration) return;
+                    queueStatus.setText("Errore di rete: " + ex.getMessage());
+                });
+            }
+        });
     }
 
     // =====================================================================================
@@ -1747,6 +1944,7 @@ public class SpotLiteGuiApp extends JFrame implements SpotifyEngine.EngineListen
         procValue.setText(String.valueOf(m.getProcessCount()));
         npStatTracks.setValue(String.valueOf(engine.getTracker().getSessionTracksCompleted()));
         npStatMinutes.setValue((engine.getTracker().getSessionListeningSeconds() / 60) + " min");
+        if ("QUEUE".equals(currentPage) && System.currentTimeMillis() - lastQueueRefresh > 20_000) refreshQueue(false);
     }
 
     private void updateWrappedPill(TrackInfo track, long posMs) {
@@ -1823,21 +2021,25 @@ public class SpotLiteGuiApp extends JFrame implements SpotifyEngine.EngineListen
             if (img == null || img.isBlank()) ambient.setTarget(Theme.SURFACE_HIGH);
             if (plTracksTable != null) plTracksTable.repaint();
             if (searchTable != null) searchTable.repaint();
+            if (queueTable != null) queueTable.repaint();
+            if ("QUEUE".equals(currentPage)) scheduleQueueRefresh(900);
         }
 
         // Dispositivo
         String devId = engine.getActiveDeviceId();
         String devName = engine.getActiveDeviceNameOrId();
         boolean hasDevice = devId != null && !devId.isBlank();
-        barDeviceLabel.setText(hasDevice ? shorten(devName, 22) : "");
+        barDeviceLabel.setText(hasDevice ? "In ascolto su " + devName : "Nessun dispositivo attivo");
+        barDeviceLabel.setForeground(hasDevice ? Theme.ACCENT : Theme.TEXT_3);
         barDevices.setActive(hasDevice);
         npStatDevice.setValue(hasDevice ? shorten(devName, 16) : "—");
         npStatDevice.setCaption(hasDevice ? "Spotify Connect" : "Nessun dispositivo attivo");
         npContext.setText(((playing ? "In riproduzione" : hasTrack ? "In pausa" : "Pronto") + (hasDevice ? " su " + devName : "")).toUpperCase(Locale.ROOT));
 
-        if (!barVolume.isDragging()) {
+        if (!barVolume.isDragging() && pendingVolumeUiPct < 0) {
             int pct = (int) Math.round(engine.getVolume() / 65535.0 * 100);
             barVolume.setValue(pct / 100.0);
+            barVolumePct.setText(pct + "%");
             updateVolumeIcon(pct);
         }
 

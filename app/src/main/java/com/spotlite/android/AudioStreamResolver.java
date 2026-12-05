@@ -24,7 +24,24 @@ public class AudioStreamResolver {
 
     private static final String TAG = "SpotLite_Resolver";
 
-    public record ResolvedAudio(String url, boolean isFullLength, String source) {}
+    /**
+     * Stream risolto. {@code bitrateKbps} = 0 se sconosciuto; {@code fallbackUrl} (facoltativo) e' uno stream
+     * AAC di qualita' normale da usare se il dispositivo non riesce a riprodurre quello scelto.
+     */
+    public record ResolvedAudio(String url, boolean isFullLength, String source, int bitrateKbps, String fallbackUrl) {
+        public ResolvedAudio(String url, boolean isFullLength, String source) {
+            this(url, isFullLength, source, 0, "");
+        }
+    }
+
+    /** Qualita' effettiva richiesta per lo stream locale. */
+    public enum Quality {
+        LOW(48), NORMAL(128), HIGH(160);
+
+        public final int targetKbps;
+
+        Quality(int kbps) { this.targetKbps = kbps; }
+    }
 
     public interface StreamCallback {
         void onResolved(ResolvedAudio audio);
@@ -50,12 +67,16 @@ public class AudioStreamResolver {
      * Non si limita ai 30 secondi di anteprima.
      */
     public static void resolveStreamUrl(String trackName, String artistName, String fallbackPreview, StreamCallback callback) {
+        resolveStreamUrl(trackName, artistName, fallbackPreview, Quality.NORMAL, callback);
+    }
+
+    public static void resolveStreamUrl(String trackName, String artistName, String fallbackPreview, Quality quality, StreamCallback callback) {
         new Thread(() -> {
             String query = (trackName + " " + (artistName != null ? artistName : "")).trim();
             Log.i(TAG, "Risoluzione stream audio completo per: " + query);
 
             // 1. Risoluzione Invidious / YouTube Audio (100% brano completo)
-            ResolvedAudio fullAudio = resolveFromInvidious(query);
+            ResolvedAudio fullAudio = resolveFromInvidious(query, quality);
             if (fullAudio != null && fullAudio.url() != null && !fullAudio.url().isBlank()) {
                 Log.i(TAG, "Trovato stream COMPLETO via Invidious (" + fullAudio.source() + "): " + fullAudio.url());
                 callback.onResolved(fullAudio);
@@ -63,7 +84,7 @@ public class AudioStreamResolver {
             }
 
             // 2. Risoluzione Piped API (100% brano completo)
-            fullAudio = resolveFromPiped(query);
+            fullAudio = resolveFromPiped(query, quality);
             if (fullAudio != null && fullAudio.url() != null && !fullAudio.url().isBlank()) {
                 Log.i(TAG, "Trovato stream COMPLETO via Piped (" + fullAudio.source() + "): " + fullAudio.url());
                 callback.onResolved(fullAudio);
@@ -98,7 +119,20 @@ public class AudioStreamResolver {
         }).start();
     }
 
-    private static ResolvedAudio resolveFromInvidious(String query) {
+    /**
+     * Formati audio YouTube: itag 139 = AAC ~48 kbps, 140 = AAC ~128 kbps, 251 = Opus/WebM ~160 kbps.
+     * Per l'alta qualita' si usa Opus con AAC 128 kbps come ripiego.
+     */
+    private static ResolvedAudio invidiousStream(String instance, String videoId, Quality quality) {
+        String base = instance + "/latest_version?id=" + videoId + "&itag=";
+        return switch (quality) {
+            case LOW -> new ResolvedAudio(base + "139", true, instance, 48, base + "140");
+            case HIGH -> new ResolvedAudio(base + "251", true, instance, 160, base + "140");
+            default -> new ResolvedAudio(base + "140", true, instance, 128, "");
+        };
+    }
+
+    private static ResolvedAudio resolveFromInvidious(String query, Quality quality) {
         String encoded = URLEncoder.encode(query, StandardCharsets.UTF_8);
         for (String instance : INVIDIOUS_INSTANCES) {
             try {
@@ -117,9 +151,7 @@ public class AudioStreamResolver {
                         if (item == null) continue;
                         String videoId = item.optString("videoId", "");
                         if (!videoId.isBlank()) {
-                            // itag=140 è lo standard YouTube AAC 128kbps (compatibile al 100% con Android MediaPlayer)
-                            String streamUrl = instance + "/latest_version?id=" + videoId + "&itag=140";
-                            return new ResolvedAudio(streamUrl, true, instance);
+                            return invidiousStream(instance, videoId, quality);
                         }
                     }
                 }
@@ -130,7 +162,38 @@ public class AudioStreamResolver {
         return null;
     }
 
-    private static ResolvedAudio resolveFromPiped(String query) {
+    /**
+     * Sceglie tra gli audioStreams di Piped quello piu' vicino alla qualita' richiesta:
+     * bassa = bitrate minimo, normale = AAC piu' vicino a 128 kbps, alta = bitrate massimo.
+     * Restituisce anche uno stream AAC come ripiego.
+     */
+    static ResolvedAudio pickPipedStream(JSONArray audioStreams, Quality quality, String instance) {
+        JSONObject best = null, aac = null;
+        int bestScore = Integer.MAX_VALUE;
+        int aacScore = Integer.MAX_VALUE;
+        for (int s = 0; s < audioStreams.length(); s++) {
+            JSONObject as = audioStreams.optJSONObject(s);
+            if (as == null || as.optString("url", "").isBlank()) continue;
+            String mime = as.optString("mimeType", "");
+            boolean isAac = mime.contains("audio/mp4") || mime.contains("audio/aac");
+            boolean playable = isAac || mime.contains("audio/webm") || mime.contains("opus");
+            if (!playable) continue;
+            int kbps = as.optInt("bitrate", 0) / 1000;
+            int score = switch (quality) {
+                case LOW -> kbps;
+                case HIGH -> -kbps;
+                default -> Math.abs(kbps - 128) + (isAac ? 0 : 1000);
+            };
+            if (score < bestScore) { bestScore = score; best = as; }
+            int aDist = Math.abs(kbps - 128);
+            if (isAac && aDist < aacScore) { aacScore = aDist; aac = as; }
+        }
+        if (best == null) return null;
+        String fallback = (aac != null && aac != best) ? aac.optString("url", "") : "";
+        return new ResolvedAudio(best.optString("url"), true, instance, best.optInt("bitrate", 0) / 1000, fallback);
+    }
+
+    private static ResolvedAudio resolveFromPiped(String query, Quality quality) {
         String encoded = URLEncoder.encode(query, StandardCharsets.UTF_8);
         for (String instance : PIPED_INSTANCES) {
             try {
@@ -165,22 +228,8 @@ public class AudioStreamResolver {
                                 JSONObject streamJson = new JSONObject(readString(streamConn));
                                 JSONArray audioStreams = streamJson.optJSONArray("audioStreams");
                                 if (audioStreams != null && audioStreams.length() > 0) {
-                                    // Scegli stream AAC o il primo disponibile
-                                    String audioUrl = null;
-                                    for (int s = 0; s < audioStreams.length(); s++) {
-                                        JSONObject as = audioStreams.getJSONObject(s);
-                                        String mime = as.optString("mimeType", "");
-                                        if (mime.contains("audio/mp4") || mime.contains("audio/aac")) {
-                                            audioUrl = as.optString("url");
-                                            break;
-                                        }
-                                    }
-                                    if (audioUrl == null) {
-                                        audioUrl = audioStreams.getJSONObject(0).optString("url");
-                                    }
-                                    if (audioUrl != null && !audioUrl.isBlank()) {
-                                        return new ResolvedAudio(audioUrl, true, instance);
-                                    }
+                                    ResolvedAudio picked = pickPipedStream(audioStreams, quality, instance);
+                                    if (picked != null) return picked;
                                 }
                             }
                         }

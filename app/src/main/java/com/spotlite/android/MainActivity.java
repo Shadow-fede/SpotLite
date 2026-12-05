@@ -11,6 +11,7 @@ import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.drawable.GradientDrawable;
+import android.net.ConnectivityManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -36,6 +37,7 @@ import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.EditText;
+import android.widget.FrameLayout;
 import android.widget.ImageButton;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
@@ -55,7 +57,10 @@ import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
 
 import com.google.android.material.bottomnavigation.BottomNavigationView;
+import com.google.android.material.bottomsheet.BottomSheetBehavior;
+import com.google.android.material.bottomsheet.BottomSheetDialog;
 import com.google.android.material.button.MaterialButton;
+import com.google.android.material.button.MaterialButtonToggleGroup;
 import com.google.android.material.chip.Chip;
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 import com.google.android.material.progressindicator.LinearProgressIndicator;
@@ -155,6 +160,22 @@ public class MainActivity extends AppCompatActivity implements SpotLitePlayerSer
     private TextView tvUserName, tvUserAccountStatus, tvPlaybackEngine, tvAppVersion;
     private MaterialButton btnLoginSpotify, btnManualCode, btnLogoutSpotify, btnSaveClientId, btnSettingsDevices;
     private EditText etClientId;
+    private MaterialButtonToggleGroup toggleQuality;
+    private TextView tvQualityInfo;
+
+    // ---- Coda (pannello inferiore) ----
+    private ImageButton btnQueue;
+    private BottomSheetDialog queueSheet;
+    private TrackAdapter queueAdapter;
+    private TextView tvQueueSource, tvQueueEmpty, tvQueueNextLabel;
+    private FrameLayout queueCurrentContainer;
+    /** true se il pannello mostra la coda letta da Spotify Connect (e non quella interna dell'app). */
+    private boolean queueFromSpotify = false;
+    private int queueRequestGen = 0;
+
+    // ---- Audio locale: stream di ripiego se quello scelto non e' riproducibile dal dispositivo ----
+    private String localFallbackUrl = "";
+    private String localQualityLabel = "";
 
     // ---- Stato di riproduzione ----
     private Mode mode = Mode.NONE;
@@ -323,6 +344,7 @@ public class MainActivity extends AppCompatActivity implements SpotLitePlayerSer
 
         tvPlayingFrom = viewNowPlaying.findViewById(R.id.tvPlayingFrom);
         btnSelectDevice = viewNowPlaying.findViewById(R.id.btnSelectDevice);
+        btnQueue = viewNowPlaying.findViewById(R.id.btnQueue);
         ivAlbumArt = viewNowPlaying.findViewById(R.id.ivAlbumArt);
         tvTrackTitle = viewNowPlaying.findViewById(R.id.tvTrackTitle);
         tvTrackArtist = viewNowPlaying.findViewById(R.id.tvTrackArtist);
@@ -374,6 +396,8 @@ public class MainActivity extends AppCompatActivity implements SpotLitePlayerSer
         btnSaveClientId = viewSettings.findViewById(R.id.btnSaveClientId);
         btnSettingsDevices = viewSettings.findViewById(R.id.btnSettingsDevices);
         etClientId = viewSettings.findViewById(R.id.etClientId);
+        toggleQuality = viewSettings.findViewById(R.id.toggleQuality);
+        tvQualityInfo = viewSettings.findViewById(R.id.tvQualityInfo);
 
         tvTrackTitle.setSelected(true); // marquee
         tvAppVersion.setText("SpotLite " + BuildConfig.VERSION_NAME + " • Android");
@@ -940,9 +964,14 @@ public class MainActivity extends AppCompatActivity implements SpotLitePlayerSer
     private void playFallbackAudioStream(AndroidSpotifyClient.SpotifyTrack track) {
         mode = Mode.LOCAL;
         expectedUri = "";
-        AudioStreamResolver.resolveStreamUrl(track.name(), track.artist(), track.previewUrl(), audio -> runOnUiThread(() -> {
+        localFallbackUrl = "";
+        AudioStreamResolver.Quality quality = effectiveQuality();
+        AudioStreamResolver.resolveStreamUrl(track.name(), track.artist(), track.previewUrl(), quality, audio -> runOnUiThread(() -> {
             if (!sameUri(currentUri, track.uri()) || mode != Mode.LOCAL) return;
             if (audio != null && audio.url() != null && !audio.url().isBlank()) {
+                localFallbackUrl = audio.fallbackUrl() != null ? audio.fallbackUrl() : "";
+                localQualityLabel = audio.bitrateKbps() > 0 ? "~" + audio.bitrateKbps() + " kbps" : "";
+                renderQualityInfo();
                 if (playerService != null) playerService.playAudioStream(audio.url());
                 if (!audio.isFullLength()) toast("Anteprima di 30 secondi (" + audio.source() + ")");
             } else {
@@ -1093,6 +1122,7 @@ public class MainActivity extends AppCompatActivity implements SpotLitePlayerSer
         });
 
         btnSelectDevice.setOnClickListener(v -> showDeviceSelectionDialog());
+        btnQueue.setOnClickListener(v -> showQueueSheet());
         renderModes();
     }
 
@@ -1110,6 +1140,7 @@ public class MainActivity extends AppCompatActivity implements SpotLitePlayerSer
         }
         if (searchAdapter != null) searchAdapter.setCurrentUri(currentUri);
         if (playlistTracksAdapter != null) playlistTracksAdapter.setCurrentUri(currentUri);
+        if (queueSheet != null && queueSheet.isShowing()) renderQueueSheet();
     }
 
     private void renderTrackInfo() {
@@ -1186,6 +1217,7 @@ public class MainActivity extends AppCompatActivity implements SpotLitePlayerSer
             };
             tvPlaybackEngine.setText("Dispositivo: " + name + "\nModalità: " + m);
         }
+        renderQualityInfo();
     }
 
     private void renderWrappedChip() {
@@ -1493,6 +1525,7 @@ public class MainActivity extends AppCompatActivity implements SpotLitePlayerSer
         });
 
         btnSettingsDevices.setOnClickListener(v -> showDeviceSelectionDialog());
+        setupQualityToggle();
 
         etClientId.setText(apiClient.getClientId());
         btnSaveClientId.setOnClickListener(v -> {
@@ -1683,6 +1716,205 @@ public class MainActivity extends AppCompatActivity implements SpotLitePlayerSer
     }
 
     // =====================================================================================
+    // Qualita' audio
+    // =====================================================================================
+
+    private void setupQualityToggle() {
+        int checked = switch (apiClient.getAudioQuality()) {
+            case AndroidSpotifyClient.QUALITY_LOW -> R.id.btnQualityLow;
+            case AndroidSpotifyClient.QUALITY_NORMAL -> R.id.btnQualityNormal;
+            case AndroidSpotifyClient.QUALITY_HIGH -> R.id.btnQualityHigh;
+            default -> R.id.btnQualityAuto;
+        };
+        toggleQuality.check(checked);
+        toggleQuality.addOnButtonCheckedListener((group, id, isChecked) -> {
+            if (!isChecked) return;
+            String q;
+            if (id == R.id.btnQualityLow) q = AndroidSpotifyClient.QUALITY_LOW;
+            else if (id == R.id.btnQualityNormal) q = AndroidSpotifyClient.QUALITY_NORMAL;
+            else if (id == R.id.btnQualityHigh) q = AndroidSpotifyClient.QUALITY_HIGH;
+            else q = AndroidSpotifyClient.QUALITY_AUTO;
+            if (q.equals(apiClient.getAudioQuality())) return;
+            apiClient.saveAudioQuality(q);
+            renderQualityInfo();
+            if (mode == Mode.LOCAL && currentTrack != null) toast("La nuova qualità verrà usata dal prossimo brano");
+        });
+        renderQualityInfo();
+    }
+
+    /** Qualita' effettiva: in "Auto" alta su Wi-Fi o rete non a consumo, normale su rete mobile a consumo. */
+    private AudioStreamResolver.Quality effectiveQuality() {
+        return switch (apiClient.getAudioQuality()) {
+            case AndroidSpotifyClient.QUALITY_LOW -> AudioStreamResolver.Quality.LOW;
+            case AndroidSpotifyClient.QUALITY_NORMAL -> AudioStreamResolver.Quality.NORMAL;
+            case AndroidSpotifyClient.QUALITY_HIGH -> AudioStreamResolver.Quality.HIGH;
+            default -> isMeteredNetwork() ? AudioStreamResolver.Quality.NORMAL : AudioStreamResolver.Quality.HIGH;
+        };
+    }
+
+    private boolean isMeteredNetwork() {
+        try {
+            ConnectivityManager cm = getSystemService(ConnectivityManager.class);
+            return cm != null && cm.isActiveNetworkMetered();
+        } catch (Exception e) {
+            return true;
+        }
+    }
+
+    private static String qualityLabel(AudioStreamResolver.Quality q) {
+        return switch (q) {
+            case LOW -> "bassa (~48 kbps)";
+            case HIGH -> "alta (~160 kbps)";
+            default -> "normale (~128 kbps)";
+        };
+    }
+
+    private void renderQualityInfo() {
+        if (tvQualityInfo == null) return;
+        AudioStreamResolver.Quality q = effectiveQuality();
+        String text = AndroidSpotifyClient.QUALITY_AUTO.equals(apiClient.getAudioQuality())
+                ? "Automatica: ora " + qualityLabel(q) + (isMeteredNetwork() ? " su rete a consumo" : " su Wi-Fi")
+                : "Qualità " + qualityLabel(q);
+        if (mode == Mode.LOCAL && !localQualityLabel.isBlank()) text += "\nBrano attuale: " + localQualityLabel;
+        tvQualityInfo.setText(text);
+    }
+
+    // =====================================================================================
+    // Coda
+    // =====================================================================================
+
+    private void showQueueSheet() {
+        if (queueSheet == null) {
+            queueSheet = new BottomSheetDialog(this);
+            View v = LayoutInflater.from(this).inflate(R.layout.sheet_queue, null);
+            queueSheet.setContentView(v);
+            tvQueueSource = v.findViewById(R.id.tvQueueSource);
+            tvQueueEmpty = v.findViewById(R.id.tvQueueEmpty);
+            tvQueueNextLabel = v.findViewById(R.id.tvQueueNextLabel);
+            queueCurrentContainer = v.findViewById(R.id.queueCurrentContainer);
+            v.findViewById(R.id.btnQueueClose).setOnClickListener(x -> queueSheet.dismiss());
+            RecyclerView rv = v.findViewById(R.id.rvQueue);
+            rv.setLayoutManager(new LinearLayoutManager(this));
+            queueAdapter = new TrackAdapter(true, (track, pos) -> onQueueItemClicked(pos));
+            rv.setAdapter(queueAdapter);
+            queueSheet.setOnShowListener(d -> {
+                View sheet = queueSheet.findViewById(com.google.android.material.R.id.design_bottom_sheet);
+                if (sheet == null) return;
+                sheet.setBackgroundColor(Color.TRANSPARENT);
+                ViewGroup.LayoutParams lp = sheet.getLayoutParams();
+                lp.height = (int) (getResources().getDisplayMetrics().heightPixels * 0.78f);
+                sheet.setLayoutParams(lp);
+                BottomSheetBehavior<View> behavior = BottomSheetBehavior.from(sheet);
+                behavior.setSkipCollapsed(true);
+                behavior.setState(BottomSheetBehavior.STATE_EXPANDED);
+            });
+        }
+        renderQueueSheet();
+        queueSheet.show();
+    }
+
+    /** Coda interna dell'app se presente; altrimenti la coda di Spotify Connect (es. controllo di un altro dispositivo). */
+    private void renderQueueSheet() {
+        if (queueSheet == null) return;
+        int gen = ++queueRequestGen;
+        if (!playOrder.isEmpty() && orderPos >= 0 && orderPos < playOrder.size()) {
+            queueFromSpotify = false;
+            AndroidSpotifyClient.SpotifyTrack cur = currentTrack != null ? currentTrack : activeQueue.get(playOrder.get(orderPos));
+            List<AndroidSpotifyClient.SpotifyTrack> next = new ArrayList<>();
+            for (int p = orderPos + 1; p < playOrder.size(); p++) next.add(activeQueue.get(playOrder.get(p)));
+            String source = playingFromLabel.isBlank() ? "SpotLite" : playingFromLabel;
+            StringBuilder info = new StringBuilder("Da ").append(source);
+            if (isShuffle) info.append(" · casuale");
+            if (repeatMode == REPEAT_ONE) info.append(" · ripeti brano");
+            else if (repeatMode == REPEAT_ALL) info.append(" · ripeti tutto");
+            tvQueueSource.setText(info);
+            fillQueue(cur, next, repeatMode == REPEAT_ALL
+                    ? "Ultimo brano: poi la coda ricomincia dall'inizio."
+                    : "Questo è l'ultimo brano della coda.");
+        } else if (apiClient.isAuthenticated()) {
+            queueFromSpotify = true;
+            tvQueueSource.setText("Coda di Spotify Connect");
+            fillQueue(currentTrack, new ArrayList<>(), "Caricamento della coda…");
+            apiClient.getQueue(new AndroidSpotifyClient.ApiCallback<>() {
+                @Override
+                public void onSuccess(AndroidSpotifyClient.QueueSnapshot q) {
+                    runOnUiThread(() -> {
+                        if (gen != queueRequestGen || queueSheet == null || !queueSheet.isShowing()) return;
+                        fillQueue(q.current() != null ? q.current() : currentTrack, q.upcoming(),
+                                "La coda di Spotify è vuota: avvia una playlist o un brano.");
+                    });
+                }
+
+                @Override
+                public void onError(String message, int statusCode) {
+                    runOnUiThread(() -> {
+                        if (gen != queueRequestGen || queueSheet == null || !queueSheet.isShowing()) return;
+                        fillQueue(currentTrack, new ArrayList<>(), "Coda non disponibile: nessun dispositivo Spotify attivo.");
+                    });
+                }
+            });
+        } else {
+            queueFromSpotify = false;
+            tvQueueSource.setText("Nessuna coda attiva");
+            fillQueue(currentTrack, new ArrayList<>(), "Avvia una playlist o un brano dalla libreria o dalla ricerca.");
+        }
+    }
+
+    private void fillQueue(AndroidSpotifyClient.SpotifyTrack current, List<AndroidSpotifyClient.SpotifyTrack> upcoming, String emptyText) {
+        queueCurrentContainer.removeAllViews();
+        if (current != null) {
+            View row = LayoutInflater.from(this).inflate(R.layout.item_track, queueCurrentContainer, false);
+            ((TextView) row.findViewById(R.id.tvTrackIndex)).setVisibility(View.GONE);
+            TextView title = row.findViewById(R.id.tvTrackTitle);
+            title.setText(current.name());
+            title.setTextColor(ContextCompat.getColor(this, R.color.sl_accent));
+            String album = current.album() != null && !current.album().isBlank() ? " • " + current.album() : "";
+            ((TextView) row.findViewById(R.id.tvTrackSubtitle)).setText(current.artist() + album);
+            ((TextView) row.findViewById(R.id.tvTrackDuration)).setText(formatTime(current.durationMs()));
+            row.findViewById(R.id.ivNowPlaying).setVisibility(View.VISIBLE);
+            imageLoader.load(current.coverUrl(), row.findViewById(R.id.ivTrackCover), R.drawable.bg_cover_placeholder, dp(48));
+            queueCurrentContainer.addView(row);
+        } else {
+            TextView none = new TextView(this);
+            none.setText("Nessun brano in riproduzione");
+            none.setTextAppearance(R.style.SL_Text_Body);
+            none.setPadding(dp(20), dp(8), dp(20), dp(8));
+            queueCurrentContainer.addView(none);
+        }
+        queueAdapter.setTracks(upcoming);
+        tvQueueNextLabel.setText(upcoming.isEmpty() ? "Prossimi brani" : "Prossimi brani · " + upcoming.size());
+        tvQueueEmpty.setText(emptyText);
+        tvQueueEmpty.setVisibility(upcoming.isEmpty() ? View.VISIBLE : View.GONE);
+    }
+
+    /** Tocco su un brano della coda: si passa subito a quel brano mantenendo il resto della coda. */
+    private void onQueueItemClicked(int pos) {
+        if (!queueFromSpotify) {
+            playAtOrderPos(orderPos + 1 + pos);
+            return;
+        }
+        tvQueueEmpty.setVisibility(View.GONE);
+        tvQueueSource.setText("Passaggio al brano scelto…");
+        apiClient.skipForward(activeDeviceId, pos + 1, new AndroidSpotifyClient.ApiCallback<>() {
+            @Override
+            public void onSuccess(Boolean result) {
+                runOnUiThread(() -> {
+                    lastRemotePoll = 0;
+                    handler.postDelayed(MainActivity.this::renderQueueSheet, 900);
+                });
+            }
+
+            @Override
+            public void onError(String message, int statusCode) {
+                runOnUiThread(() -> {
+                    toast("Impossibile passare al brano: " + message);
+                    renderQueueSheet();
+                });
+            }
+        });
+    }
+
+    // =====================================================================================
     // Callback del Service
     // =====================================================================================
 
@@ -1706,6 +1938,16 @@ public class MainActivity extends AppCompatActivity implements SpotLitePlayerSer
     public void onLocalPlaybackError(String message) {
         runOnUiThread(() -> {
             if (mode != Mode.LOCAL) return;
+            // Formato scelto non riproducibile su questo dispositivo: si ripiega sullo stream AAC
+            if (!localFallbackUrl.isBlank() && playerService != null) {
+                String fallback = localFallbackUrl;
+                localFallbackUrl = "";
+                localQualityLabel = "~128 kbps";
+                renderQualityInfo();
+                toast("Formato non supportato dal dispositivo: uso la qualità normale");
+                playerService.playAudioStream(fallback);
+                return;
+            }
             setPlaying(false);
             toast("Errore audio: " + message);
         });

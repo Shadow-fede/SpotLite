@@ -359,6 +359,26 @@ public class AndroidSpotifyClient {
         prefs.edit().putInt("last_volume", Math.max(0, Math.min(100, volume))).apply();
     }
 
+    // --- Qualita' audio (riproduzione locale) ---
+
+    public static final String QUALITY_AUTO = "auto";
+    public static final String QUALITY_LOW = "low";
+    public static final String QUALITY_NORMAL = "normal";
+    public static final String QUALITY_HIGH = "high";
+
+    /** Qualita' scelta dall'utente: auto, low, normal, high (default auto). */
+    public String getAudioQuality() {
+        String q = prefs.getString("audio_quality", QUALITY_AUTO);
+        return switch (q) {
+            case QUALITY_LOW, QUALITY_NORMAL, QUALITY_HIGH -> q;
+            default -> QUALITY_AUTO;
+        };
+    }
+
+    public void saveAudioQuality(String quality) {
+        prefs.edit().putString("audio_quality", quality).apply();
+    }
+
     public String getClientId() {
         return getEffectiveClientId();
     }
@@ -821,6 +841,69 @@ public class AndroidSpotifyClient {
             } catch (Exception e) {
                 callback.onError(e.getMessage(), 400);
             }
+        });
+    }
+
+    /** Coda di Spotify Connect: brano corrente + brani successivi (GET /v1/me/player/queue). */
+    public record QueueSnapshot(SpotifyTrack current, List<SpotifyTrack> upcoming) {}
+
+    public void getQueue(ApiCallback<QueueSnapshot> callback) {
+        executor.execute(() -> {
+            try {
+                String resp = makeAuthenticatedRequest("GET", "https://api.spotify.com/v1/me/player/queue", null);
+                SpotifyTrack current = null;
+                List<SpotifyTrack> upcoming = new ArrayList<>();
+                if (resp != null && !resp.isBlank()) {
+                    JSONObject json = new JSONObject(resp);
+                    JSONObject cur = json.optJSONObject("currently_playing");
+                    if (cur != null) current = parseQueueItem(cur);
+                    JSONArray queue = json.optJSONArray("queue");
+                    if (queue != null) {
+                        for (int i = 0; i < queue.length(); i++) {
+                            JSONObject t = queue.optJSONObject(i);
+                            if (t != null) upcoming.add(parseQueueItem(t));
+                        }
+                    }
+                }
+                callback.onSuccess(new QueueSnapshot(current, upcoming));
+            } catch (Exception e) {
+                Log.d(TAG, "Errore lettura coda: " + e.getMessage());
+                callback.onError(e.getMessage(), 400);
+            }
+        });
+    }
+
+    /** Come parseTrack, ma gestisce anche gli episodi dei podcast presenti nella coda. */
+    private static SpotifyTrack parseQueueItem(JSONObject t) {
+        JSONObject show = t.optJSONObject("show");
+        if (show == null) return parseTrack(t);
+        String cover = pickImage(t.optJSONArray("images"), 640);
+        if (cover.isBlank()) cover = pickImage(show.optJSONArray("images"), 640);
+        return new SpotifyTrack(t.optString("id", ""), t.optString("uri", ""), t.optString("name", "Episodio"),
+                show.optString("name", "Podcast"), "Podcast", t.optLong("duration_ms", 0), cover, "");
+    }
+
+    /**
+     * Salta in avanti di {@code count} brani nella coda del dispositivo Connect: la Web API non consente di
+     * passare direttamente a un elemento della coda, quindi si inviano comandi "next" consecutivi.
+     */
+    public void skipForward(String deviceId, int count, ApiCallback<Boolean> callback) {
+        executor.execute(() -> {
+            int n = Math.max(1, Math.min(count, 30));
+            String url = "https://api.spotify.com/v1/me/player/next" + buildDeviceQueryParam(deviceId, true);
+            for (int i = 0; i < n; i++) {
+                try {
+                    makeAuthenticatedRequest("POST", url, "");
+                    Thread.sleep(180);
+                } catch (Exception e) {
+                    if (i == 0) {
+                        callback.onError(e.getMessage(), 400);
+                        return;
+                    }
+                    break;
+                }
+            }
+            callback.onSuccess(true);
         });
     }
 

@@ -488,40 +488,78 @@ public class SpotifyApiClient {
                         JsonHelper.JsonObject track = itemWrapper.getObject("item");
                         if (track == null) track = itemWrapper.getObject("track");
                         if (track == null) continue;
-
-                        String uri = track.getString("uri", "");
-                        String name = track.getString("name", "Traccia senza titolo");
-                        long duration = track.getLong("duration_ms", 0);
-                        String preview = track.getString("preview_url", "");
-
-                        String artists = "Artista Sconosciuto";
-                        JsonHelper.JsonArray artArr = track.getArray("artists");
-                        if (artArr != null && artArr.size() > 0) {
-                            List<String> artNames = new ArrayList<>();
-                            for (Object a : artArr) {
-                                if (a instanceof JsonHelper.JsonObject artObj) {
-                                    String aName = artObj.getString("name", "");
-                                    if (!aName.isBlank()) artNames.add(aName);
-                                }
-                            }
-                            if (!artNames.isEmpty()) {
-                                artists = String.join(", ", artNames);
-                            }
-                        }
-
-                        String album = "";
-                        JsonHelper.JsonObject albumObj = track.getObject("album");
-                        if (albumObj != null) {
-                            album = albumObj.getString("name", "");
-                        }
-
-                        results.add(new SearchResultItem(uri, name, artists, album, duration, preview, albumImage(albumObj, 300)));
+                        results.add(parseTrackItem(track));
                     }
                 }
             }
         }
         logger.info("[TRACKS LOADED] Caricati {} brani per la playlist {}", results.size(), playlistId);
         return results;
+    }
+
+    /** Converte un oggetto "track" (o "episode") dell'API Web in SearchResultItem. */
+    static SearchResultItem parseTrackItem(JsonHelper.JsonObject track) {
+        String uri = track.getString("uri", "");
+        String name = track.getString("name", "Traccia senza titolo");
+        long duration = track.getLong("duration_ms", 0);
+        String preview = track.getString("preview_url", "");
+
+        String artists = "Artista Sconosciuto";
+        JsonHelper.JsonArray artArr = track.getArray("artists");
+        if (artArr != null && artArr.size() > 0) {
+            List<String> artNames = new ArrayList<>();
+            for (Object a : artArr) {
+                if (a instanceof JsonHelper.JsonObject artObj) {
+                    String aName = artObj.getString("name", "");
+                    if (!aName.isBlank()) artNames.add(aName);
+                }
+            }
+            if (!artNames.isEmpty()) artists = String.join(", ", artNames);
+        }
+
+        String album = "";
+        String image;
+        JsonHelper.JsonObject albumObj = track.getObject("album");
+        JsonHelper.JsonObject showObj = track.getObject("show");
+        if (albumObj != null) {
+            album = albumObj.getString("name", "");
+            image = albumImage(albumObj, 300);
+        } else if (showObj != null) {
+            // Episodio di podcast: il "programma" fa da artista
+            artists = showObj.getString("name", artists);
+            album = "Podcast";
+            image = pickImage(track.getArray("images"), 300);
+            if (image.isBlank()) image = pickImage(showObj.getArray("images"), 300);
+        } else {
+            image = pickImage(track.getArray("images"), 300);
+        }
+        return new SearchResultItem(uri, name, artists, album, duration, preview, image);
+    }
+
+    /** Coda di Spotify Connect: brano corrente e brani successivi (GET /v1/me/player/queue). */
+    public record QueueSnapshot(SearchResultItem current, List<SearchResultItem> upcoming) {}
+
+    public QueueSnapshot fetchQueue(String accessToken) throws IOException, InterruptedException, SpotifyApiException {
+        logger.debug("[API ACTION] Lettura coda di riproduzione (GET /v1/me/player/queue)");
+        HttpRequest.Builder builder = HttpRequest.newBuilder()
+                .uri(URI.create("https://api.spotify.com/v1/me/player/queue"))
+                .GET()
+                .timeout(Duration.ofSeconds(10));
+        HttpResponse<String> resp = executeWithRetry(builder, accessToken);
+        JsonHelper.JsonObject json = JsonHelper.parseObject(resp.body());
+        SearchResultItem current = null;
+        List<SearchResultItem> upcoming = new ArrayList<>();
+        if (json != null) {
+            JsonHelper.JsonObject cur = json.getObject("currently_playing");
+            if (cur != null) current = parseTrackItem(cur);
+            JsonHelper.JsonArray queue = json.getArray("queue");
+            if (queue != null) {
+                for (Object o : queue) {
+                    if (o instanceof JsonHelper.JsonObject t) upcoming.add(parseTrackItem(t));
+                }
+            }
+        }
+        return new QueueSnapshot(current, upcoming);
     }
 
     // --- Sezione Ricerca (Cache, Paginazione, limit <= 10) ---
@@ -852,7 +890,8 @@ public class SpotifyApiClient {
         return res.success();
     }
 
-    public boolean setVolume(String accessToken, int percent, String deviceId) {
+    /** Imposta il volume del dispositivo Connect; il risultato distingue "nessun dispositivo" e "volume non regolabile". */
+    public PlayerCommandResult setVolume(String accessToken, int percent, String deviceId) {
         int clamped = Math.max(0, Math.min(100, percent));
         logger.info("[PLAYER ACTION] Richiesta Impostazione Volume a {}% su device_id='{}'", clamped, deviceId);
         String url = "https://api.spotify.com/v1/me/player/volume?volume_percent=" + clamped;
@@ -865,8 +904,7 @@ public class SpotifyApiClient {
                 .PUT(HttpRequest.BodyPublishers.noBody())
                 .timeout(Duration.ofSeconds(6));
 
-        PlayerCommandResult res = executePlayerCommand(builder, accessToken);
-        return res.success();
+        return executePlayerCommand(builder, accessToken);
     }
 
     public boolean setShuffle(String accessToken, boolean state, String deviceId) {

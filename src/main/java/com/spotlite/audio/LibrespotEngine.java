@@ -26,6 +26,8 @@ public class LibrespotEngine {
     private final AtomicBoolean isRunning = new AtomicBoolean(false);
     private final AtomicBoolean isAnnounced = new AtomicBoolean(false);
     private int zeroconfPort = 0;
+    /** Qualita' librespot: NORMAL (96 kbps), HIGH (160 kbps), VERY_HIGH (320 kbps). */
+    private volatile String audioQuality = "VERY_HIGH";
     private final List<String> logs = new CopyOnWriteArrayList<>();
     private static final int MAX_LOGS = 120;
 
@@ -172,6 +174,24 @@ public class LibrespotEngine {
         start();
     }
 
+    /** Converte il bitrate scelto nelle impostazioni (96/160/320) nella qualita' di librespot-java. */
+    public static String qualityForBitrate(String bitrate) {
+        String b = bitrate == null ? "" : bitrate.trim();
+        return switch (b) {
+            case "96" -> "NORMAL";
+            case "160" -> "HIGH";
+            default -> "VERY_HIGH";
+        };
+    }
+
+    /** Imposta la qualita' audio; restituisce true se e' cambiata (serve un riavvio del motore per applicarla). */
+    public boolean setBitrate(String bitrate) {
+        String q = qualityForBitrate(bitrate);
+        if (q.equals(audioQuality)) return false;
+        audioQuality = q;
+        return true;
+    }
+
     private void ensureConfigFile() {
         try {
             String toml = """
@@ -187,10 +207,10 @@ public class LibrespotEngine {
                     dir = "cache"
 
                     [player]
-                    preferredAudioQuality = "VERY_HIGH"
+                    preferredAudioQuality = "%s"
                     volumeSteps = 64
                     preload = { enabled = true }
-                    """.formatted(deviceName);
+                    """.formatted(deviceName, audioQuality);
 
             Files.writeString(configFile.toPath(), toml, StandardCharsets.UTF_8);
         } catch (IOException e) {

@@ -111,6 +111,19 @@
         <item name="iconTint">@color/sl_text</item>
     </style>
 
+    <!-- Pulsanti a scelta singola (es. qualita' audio) -->
+    <style name="SL.Button.Toggle" parent="Widget.Material3.Button.OutlinedButton">
+        <item name="android:minHeight">44dp</item>
+        <item name="android:paddingStart">4dp</item>
+        <item name="android:paddingEnd">4dp</item>
+        <item name="android:textSize">13sp</item>
+        <item name="android:insetTop">0dp</item>
+        <item name="android:insetBottom">0dp</item>
+        <item name="backgroundTint">@color/selector_toggle_bg</item>
+        <item name="android:textColor">@color/selector_toggle_text</item>
+        <item name="strokeColor">@color/selector_toggle_stroke</item>
+    </style>
+
     <style name="SL.Shape.Cover.Small" parent="">
         <item name="cornerFamily">rounded</item>
         <item name="cornerSize">8dp</item>

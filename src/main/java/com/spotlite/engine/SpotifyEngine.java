@@ -67,6 +67,10 @@ public class SpotifyEngine {
     private long positionSampledAt = System.currentTimeMillis();
     private long pendingSeekMs = -1;
     private long pendingSeekAt = 0;
+    // Stessa protezione per il volume: dopo una modifica il polling può restituire ancora il valore vecchio
+    private int pendingVolumePct = -1;
+    private long pendingVolumeAt = 0;
+    private static final long VOLUME_GUARD_MS = 5000;
     private long playStateGuardUntil = 0;
 
     public SpotifyEngine(AppConfig config, WrappedTracker tracker) {
@@ -76,6 +80,7 @@ public class SpotifyEngine {
         this.apiClient = new SpotifyApiClient();
         this.audioPlayer = new AudioPlayer();
         this.librespotEngine = new LibrespotEngine(config.getDeviceName() + " (Java Native)");
+        this.librespotEngine.setBitrate(config.getBitrate());
         this.backgroundPlayer = new BackgroundPlayerEngine();
         CompletableFuture.runAsync(this.librespotEngine::start);
         CompletableFuture.runAsync(this.backgroundPlayer::start);
@@ -315,7 +320,15 @@ public class SpotifyEngine {
 
         this.shuffle = status.shuffle();
         this.repeat = status.repeat();
-        this.volume = (int) ((status.volumePercent() / 100.0) * 65535.0);
+        int reportedVol = status.volumePercent();
+        if (pendingVolumePct >= 0) {
+            if (Math.abs(reportedVol - pendingVolumePct) <= 2 || now - pendingVolumeAt > VOLUME_GUARD_MS) {
+                pendingVolumePct = -1;
+            }
+        }
+        if (pendingVolumePct < 0 && reportedVol >= 0) {
+            this.volume = (int) ((reportedVol / 100.0) * 65535.0);
+        }
         if (status.deviceId() != null && !status.deviceId().isBlank()) {
             this.activeDeviceId = status.deviceId();
         }
@@ -543,20 +556,56 @@ public class SpotifyEngine {
         }
     }
 
-    public void setVolume(int vol) {
-        this.volume = Math.max(0, Math.min(65535, vol));
-        int pct = (int) Math.round((this.volume / 65535.0) * 100.0);
+    /**
+     * Salta in avanti di {@code count} brani nella coda di Spotify Connect (la Web API non permette di
+     * saltare direttamente a un elemento della coda: si inviano comandi "next" consecutivi).
+     */
+    public PlayResult skipForward(int count) {
+        String token = getAccessToken();
+        if (token == null) return PlayResult.error("Non sei autenticato. Effettua il login a Spotify.", 401);
+        int n = Math.max(1, Math.min(count, 30));
+        recordCurrentTrackIfEligible();
+        for (int i = 0; i < n; i++) {
+            if (!apiClient.next(token, activeDeviceId)) {
+                return i == 0 ? PlayResult.error("Impossibile passare al brano scelto", 500)
+                        : PlayResult.ok("Saltati " + i + " brani");
+            }
+            try { Thread.sleep(180); } catch (InterruptedException e) { Thread.currentThread().interrupt(); break; }
+        }
+        return PlayResult.ok(n == 1 ? "Brano successivo" : "Saltati " + n + " brani");
+    }
+
+    /**
+     * Imposta il volume (0..65535) sull'audio locale e sul dispositivo Spotify Connect attivo.
+     * Il valore resta protetto per qualche secondo dal polling, che potrebbe restituire ancora quello vecchio.
+     */
+    public PlayResult setVolume(int vol) {
+        int pct;
+        synchronized (this) {
+            this.volume = Math.max(0, Math.min(65535, vol));
+            pct = (int) Math.round((this.volume / 65535.0) * 100.0);
+            pendingVolumePct = pct;
+            pendingVolumeAt = System.currentTimeMillis();
+        }
         logger.info("[ENGINE PLAYER] Impostazione volume a: {}% (raw: {})", pct, this.volume);
         audioPlayer.setVolume(pct / 100.0f);
         if (config != null) {
             config.setInitialVolume(this.volume);
             config.save();
         }
-        String token = getAccessToken();
-        if (token != null) {
-            apiClient.setVolume(token, pct, activeDeviceId);
-        }
         notifyListeners();
+        String token = getAccessToken();
+        if (token == null) return PlayResult.ok("Volume " + pct + "%");
+        SpotifyApiClient.PlayerCommandResult res = apiClient.setVolume(token, pct, activeDeviceId);
+        if (res.success()) return PlayResult.ok("Volume " + pct + "%");
+        synchronized (this) { pendingVolumePct = -1; }
+        if (res.isNoActiveDevice()) {
+            return PlayResult.noDevice("Nessun dispositivo attivo: il volume verrà applicato all'avvio della riproduzione");
+        }
+        if (res.statusCode() == 403) {
+            return PlayResult.error("Questo dispositivo non consente di regolare il volume da remoto", 403);
+        }
+        return PlayResult.error("Volume non applicato: " + res.message(), res.statusCode());
     }
 
     public void setShuffle(boolean shuf) {
@@ -1195,6 +1244,12 @@ public class SpotifyEngine {
         this.config.setPreferredUi(newConfig.getPreferredUi());
         this.config.setIncludeCollaborativePlaylists(newConfig.isIncludeCollaborativePlaylists());
         this.config.save();
+
+        // La qualita' di librespot si legge all'avvio: se cambia, il motore nativo viene riavviato
+        if (librespotEngine.setBitrate(newConfig.getBitrate()) && librespotEngine.isRunning()) {
+            logger.info("[ENGINE] Qualita' audio cambiata ({} kbps): riavvio del motore librespot", newConfig.getBitrate());
+            CompletableFuture.runAsync(librespotEngine::restart);
+        }
 
         if (clientIdChanged) {
             disconnect();

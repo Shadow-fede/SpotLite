@@ -14,7 +14,7 @@ public final class Icons {
     public enum Type {
         PLAY, PAUSE, NEXT, PREV, SHUFFLE, REPEAT, REPEAT_ONE, VOLUME, VOLUME_MUTE, DEVICES, NOW_PLAYING, LIBRARY,
         SEARCH, WRAPPED, SETTINGS, REFRESH, CLOSE, MUSIC, HEART, USER, LOGOUT, EXTERNAL, COMPUTER, PHONE, SPEAKER,
-        CPU, MEMORY, LOG, CHECK, CHEVRON_LEFT, CHEVRON_RIGHT, LOGO
+        CPU, MEMORY, LOG, CHECK, CHEVRON_LEFT, CHEVRON_RIGHT, LOGO, QUEUE
     }
 
     public static Icon of(Type type, int size, Color color) {
@@ -245,6 +245,15 @@ public final class Icons {
                 g.draw(new RoundRectangle2D.Double(3, 7, 18, 10, 2, 2));
                 for (int i = 0; i < 4; i++) g.fill(new Rectangle2D.Double(6 + i * 3.6, 9.8, 2, 4.4));
                 for (int i = 0; i < 5; i++) g.draw(new Line2D.Double(5 + i * 3.5, 17, 5 + i * 3.5, 19.5));
+            }
+            case QUEUE -> {
+                g.setStroke(stroke(1.9f));
+                g.draw(new Line2D.Double(4, 6, 20, 6));
+                g.draw(new Line2D.Double(4, 11, 20, 11));
+                g.draw(new Line2D.Double(4, 16, 11, 16));
+                Path2D p = new Path2D.Double();
+                p.moveTo(14.5, 13.5); p.lineTo(20.5, 17); p.lineTo(14.5, 20.5); p.closePath();
+                g.setStroke(stroke(1.2f)); g.fill(p); g.draw(p);
             }
             case LOG -> {
                 g.setStroke(stroke(1.8f));
