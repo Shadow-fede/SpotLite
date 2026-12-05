@@ -1834,6 +1834,8 @@ public class MainActivity extends AppCompatActivity implements SpotLitePlayerSer
             lyricsSheet = new BottomSheetDialog(this);
             View v = LayoutInflater.from(this).inflate(R.layout.sheet_lyrics, null);
             lyricsSheet.setContentView(v);
+            // Con il testo visibile lo schermo resta acceso; il flag cade da solo quando il pannello si chiude
+            v.setKeepScreenOn(true);
             lyricsScroll = v.findViewById(R.id.lyricsScroll);
             lyricsContainer = v.findViewById(R.id.lyricsContainer);
             tvLyricsTrack = v.findViewById(R.id.tvLyricsTrack);
