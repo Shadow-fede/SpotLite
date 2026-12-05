@@ -38,9 +38,16 @@ if ! "$SDKMANAGER" --install "platforms;android-37" >> "$LOG" 2>&1 || [ ! -f "$S
   echo "--- piattaforme disponibili ---" >> "$LOG"
   "$SDKMANAGER" --list 2>/dev/null | grep -E "platforms;android-3[5-9]" >> "$LOG" 2>&1 || true
   "$SDKMANAGER" --install "platforms;android-37.0" >> "$LOG" 2>&1 || fail "piattaforma API 37 non installabile"
-  # AGP 8.6 cerca platforms/android-37: espone la 37.0 con quel nome
+  # Il repository Google pubblica ora l'API 37 come "platforms;android-37.0", mentre AGP 8.6
+  # con compileSdk 37 cerca il pacchetto "platforms;android-37". Il contenuto e' identico
+  # (stesso android.jar): se ne crea una copia registrata con il nome atteso da AGP.
   if [ ! -f "$SDK/platforms/android-37/android.jar" ] && [ -d "$SDK/platforms/android-37.0" ]; then
-    ln -sfn "$SDK/platforms/android-37.0" "$SDK/platforms/android-37"
+    rm -rf "$SDK/platforms/android-37"
+    cp -a "$SDK/platforms/android-37.0" "$SDK/platforms/android-37"
+    sed -i 's#path="platforms;android-37.0"#path="platforms;android-37"#; s#<api-level>37.0</api-level>#<api-level>37</api-level>#' \
+      "$SDK/platforms/android-37/package.xml"
+    sed -i 's#^AndroidVersion.ApiLevel=37.0$#AndroidVersion.ApiLevel=37#' "$SDK/platforms/android-37/source.properties"
+    echo "Creata platforms/android-37 da android-37.0" >> "$LOG"
   fi
 fi
 [ -f "$SDK/platforms/android-37/android.jar" ] || fail "android.jar dell'API 37 mancante"
