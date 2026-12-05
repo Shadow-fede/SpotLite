@@ -271,16 +271,15 @@ public class SpotifyEngine {
     private synchronized void handlePlaybackUpdate(SpotifyApiClient.PlaybackStatus status) {
         String newUri = (status.trackUri() != null) ? status.trackUri() : "";
         boolean trackChanged = !newUri.isBlank() && !newUri.equalsIgnoreCase(currentTrack.getUri());
+        // Stesso brano ripartito da capo dopo essere arrivato quasi alla fine (ripeti brano): è un nuovo ascolto
+        long dur = currentTrack.getDurationMs();
+        boolean restarted = !trackChanged && !newUri.isBlank() && dur > 0
+                && currentTrack.getPositionMs() >= Math.max(dur - 15_000, dur / 2)
+                && status.progressMs() < 5_000;
 
-        if (trackChanged) {
-            // FIX BUG 3: Se il brano precedente aveva raggiunto i 30s e non era ancora registrato,
-            // registralo immediatamente nello storico Wrapped prima di cambiare traccia!
-            if (!currentTrack.isScrobbled() && !currentTrack.getTitle().isBlank()) {
-                if (currentTrack.isWrappedEligible()) {
-                    currentTrack.setScrobbled(true);
-                    tracker.recordTrack(currentTrack, currentTrack.getPositionMs());
-                }
-            }
+        if (trackChanged || restarted) {
+            // Il brano precedente è finito: registralo (valido o scartato) prima di passare al successivo
+            finishCurrentTrack();
 
             // Inizializza nuovo brano
             currentTrack = new TrackInfo(
@@ -348,12 +347,24 @@ public class SpotifyEngine {
         notifyListeners();
     }
 
+    /** Chiamato quando il brano corrente sta per essere sostituito (successivo, nuovo brano, nuova playlist). */
     public synchronized void recordCurrentTrackIfEligible() {
-        if (!currentTrack.isScrobbled() && currentTrack.isWrappedEligible()) {
-            currentTrack.setScrobbled(true);
-            tracker.recordTrack(currentTrack, currentTrack.getPositionMs());
-            notifyListeners();
+        if (finishCurrentTrack()) notifyListeners();
+    }
+
+    /**
+     * Registra una sola volta il brano corrente nel Wrapped: valido se ascoltato davvero per almeno 30 secondi,
+     * altrimenti finisce nella cronologia come scartato. Le anteprime locali non contano.
+     */
+    private boolean finishCurrentTrack() {
+        if (currentTrack.isScrobbled() || currentTrack.isPreview() || currentTrack.getTitle().isBlank()
+                || currentTrack.getUri() == null || currentTrack.getUri().isBlank()
+                || (!currentTrack.isWrappedEligible() && currentTrack.getListenedMs() < 5_000)) {
+            return false;
         }
+        currentTrack.setScrobbled(true);
+        tracker.recordTrack(currentTrack, currentTrack.getListenedMs());
+        return true;
     }
 
     // --- Comandi Player & Risoluzione Dispositivi Spotify Connect ---
@@ -701,6 +712,7 @@ public class SpotifyEngine {
 
         // Fallback anteprima audio locale se previewUrl è disponibile
         if (item.previewUrl() != null && !item.previewUrl().isBlank()) {
+            currentTrack.setPreview(true);
             audioPlayer.playStream(item.previewUrl());
             this.playbackState = PlaybackState.PLAYING;
             notifyListeners();
@@ -1288,7 +1300,10 @@ public class SpotifyEngine {
     public void shutdown() {
         logger.info("[ENGINE] Chiusura controllata di SpotifyEngine in corso...");
         this.isRunning = false;
-        if (tracker != null) tracker.shutdown();
+        if (tracker != null) {
+            synchronized (this) { finishCurrentTrack(); }
+            tracker.shutdown();
+        }
         if (backgroundPlayer != null) {
             logger.info("[ENGINE] Arresto background player...");
             backgroundPlayer.stop();

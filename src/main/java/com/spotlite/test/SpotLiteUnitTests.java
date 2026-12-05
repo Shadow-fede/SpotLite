@@ -216,11 +216,53 @@ public class SpotLiteUnitTests {
             System.err.println("[FAIL] Test 13: " + wrappedFail);
         }
 
+        // Test 14: Tempo di ascolto reale per il Wrapped (salti in avanti/indietro e pause non contano)
+        total++;
+        String listenFail = testListenedTime();
+        if (listenFail == null) {
+            System.out.println("[PASS] Test 14: Tempo di ascolto Wrapped: seek e pause esclusi, soglia 30 s, anteprime escluse");
+            passed++;
+        } else {
+            System.err.println("[FAIL] Test 14: " + listenFail);
+        }
+
         System.out.println("====================================================");
         System.out.printf("  Esito Test: %d/%d superati con successo!%n", passed, total);
         System.out.println("====================================================");
         // Codice di uscita != 0 se qualcosa fallisce, così la CI non risulta verde per errore
         System.exit(passed == total ? 0 : 1);
+    }
+
+    private static String testListenedTime() {
+        com.spotlite.models.TrackInfo t = new com.spotlite.models.TrackInfo("spotify:track:x", "T", "A", "", 240_000);
+        long w = 1_000_000;
+        // Si parte da 0:10 (app aperta a brano iniziato): i primi 10 s non sono stati osservati
+        t.updatePosition(10_000, w);
+        if (t.getStartedAtWall() != w - 10_000) return "inizio stimato " + t.getStartedAtWall();
+        // 20 s di ascolto normale, letture ogni 1,2 s
+        for (int i = 1; i <= 17; i++) t.updatePosition(10_000 + i * 1_200L, w + i * 1_200L);
+        long l1 = t.getListenedMs();
+        if (l1 != 20_400) return "ascolto normale " + l1;
+        // Salto in avanti a 3:00: non conta
+        t.updatePosition(180_000, w + 21_600);
+        if (t.getListenedMs() != l1 || t.isWrappedEligible()) return "seek in avanti contato " + t.getListenedMs();
+        // Pausa di 5 minuti (posizione ferma), poi 7 letture di ascolto: 28,8 s, ancora sotto la soglia
+        t.updatePosition(180_000, w + 321_600);
+        for (int i = 1; i <= 7; i++) t.updatePosition(180_000 + i * 1_200L, w + 321_600 + i * 1_200L);
+        if (t.isWrappedEligible() || t.getListenedMs() != 28_800)
+            return "dopo la pausa " + t.getListenedMs() + " valido=" + t.isWrappedEligible();
+        t.updatePosition(188_400 + 1_200, w + 321_600 + 8 * 1_200L);
+        if (!t.isWrappedEligible() || t.getListenedMs() != 30_000) return "soglia 30 s " + t.getListenedMs();
+        // Seek impostato da comando: non conta
+        t.setPositionMs(10_000);
+        t.updatePosition(11_000, System.currentTimeMillis() + 1_000);
+        if (t.getListenedMs() != 31_000) return "dopo seek da comando " + t.getListenedMs();
+        // Anteprima locale: mai valida
+        com.spotlite.models.TrackInfo p = new com.spotlite.models.TrackInfo("spotify:track:y", "P", "A", "", 200_000);
+        p.setPreview(true);
+        for (int i = 0; i <= 30; i++) p.updatePosition(i * 1_000L, w + i * 1_000L);
+        if (p.isWrappedEligible()) return "anteprima valida";
+        return null;
     }
 
     /** null se tutto va bene, altrimenti la descrizione del primo controllo fallito. */

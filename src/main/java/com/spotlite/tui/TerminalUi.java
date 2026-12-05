@@ -222,7 +222,7 @@ public class TerminalUi implements SpotifyEngine.EngineListener {
         if (t.isWrappedEligible()) {
             System.out.println(GREEN + BOLD + "✨ SPOTIFY WRAPPED: ASCOLTO REGISTRATO (≥ 30 secondi)" + RESET);
         } else if (isPlaying) {
-            long rem = Math.max(0, 30 - posSecs);
+            long rem = Math.max(0, (t.wrappedThresholdMs() - t.getListenedMs() + 999) / 1000);
             System.out.println(YELLOW + "⏳ SPOTIFY WRAPPED: Ascolto in corso (" + rem + "s rimanenti per registrare)" + RESET);
         } else {
             System.out.println(GRAY + "⚪ SPOTIFY WRAPPED: In attesa di riproduzione" + RESET);

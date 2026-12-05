@@ -198,7 +198,7 @@ public final class WrappedLog {
         Set<String> days = new HashSet<>();
         Map<String, Object[]> devices = new LinkedHashMap<>();
 
-        for (Event e : events.values()) {
+        for (Event e : dedupedEvents()) {
             Object[] dev = devices.computeIfAbsent(e.device, k -> new Object[]{e.deviceName, e.source, 0L, 0L});
             if (!e.deviceName.isEmpty()) dev[0] = e.deviceName;
             if ("baseline".equals(e.kind)) {
@@ -230,6 +230,43 @@ public final class WrappedLog {
         devs.sort((a, b) -> Long.compare(b.tracks(), a.tracks()));
         return new Summary(totalSec, totalTracks, streak(days, today), days.size(),
                 ranking(artistNums, artistNames), ranking(trackNums, trackNames), devs);
+    }
+
+    /** Finestra entro cui due dispositivi che registrano lo stesso brano stanno contando lo stesso ascolto. */
+    public static final long DUPLICATE_WINDOW_MS = 120_000;
+
+    /**
+     * Ascolti da conteggiare: se due dispositivi diversi hanno registrato lo stesso brano con inizio a meno di
+     * due minuti di distanza (ad esempio PC e telefono che seguono la stessa riproduzione Spotify Connect),
+     * è un solo ascolto: resta il primo, con la durata più alta tra i due. Stessa regola del server.
+     */
+    private List<Event> dedupedEvents() {
+        List<Event> plays = new ArrayList<>();
+        List<Event> out = new ArrayList<>();
+        for (Event e : events.values()) {
+            if (e.isPlay()) plays.add(e);
+            else out.add(e);
+        }
+        plays.sort((a, b) -> a.startedAt != b.startedAt ? Long.compare(a.startedAt, b.startedAt) : a.id.compareTo(b.id));
+        Map<String, List<Event[]>> kept = new HashMap<>();
+        for (Event e : plays) {
+            String key = !e.trackUri.isEmpty() ? e.trackUri : trackKey(e.title, e.artist);
+            List<Event[]> same = kept.computeIfAbsent(key, k -> new ArrayList<>());
+            Event[] dup = null;
+            for (Event[] k : same) {
+                if (!k[0].device.equals(e.device) && Math.abs(e.startedAt - k[0].startedAt) <= DUPLICATE_WINDOW_MS) {
+                    dup = k;
+                    break;
+                }
+            }
+            if (dup == null) {
+                same.add(new Event[]{e});
+            } else if (e.listenedSec > dup[0].listenedSec) {
+                dup[0] = dup[0].withListened(e.listenedSec);
+            }
+        }
+        for (List<Event[]> l : kept.values()) for (Event[] k : l) out.add(k[0]);
+        return out;
     }
 
     private static void addTo(Map<String, long[]> nums, Map<String, String[]> names, String key, String name,

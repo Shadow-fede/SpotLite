@@ -52,10 +52,23 @@ Durante la conversione da Rust a Java, sono stati analizzati tutti i file sorgen
 
 Spotify convalida un ascolto nel tuo storico permanente solo se il brano viene ascoltato per **almeno 30 secondi** (o il 50% per brani brevissimi under 60s).
 
-- La barra di avanzamento e il badge di stato monitorano in tempo reale questa soglia.
-- Non appena raggiungi 30 secondi, il badge passa a:
-  `✨ SPOTIFY WRAPPED: ASCOLTO REGISTRATO SUI SERVER (≥30s)`
-- SpotLite memorizza su disco un registro persistente (`wrapped_stats.json` in `%APPDATA%\SpotLite`) per consultare l'anteprima del Wrapped in qualunque momento.
+Il Wrapped di SpotLite usa la stessa regola, contando il **tempo ascoltato davvero**:
+
+- **Salti e pause:** i salti in avanti o indietro (seek) e le pause non contano. Un brano saltato a metà vale solo per i secondi effettivamente ascoltati.
+- **Ripetizioni:** un brano riascoltato da capo (anche con "ripeti brano") è un nuovo ascolto.
+- **Brani scartati:** i brani interrotti prima dei 30 secondi finiscono nella cronologia come "scartati".
+- **Anteprime:** le anteprime audio di 30 secondi non contano.
+- **Durata:** su Android l'ascolto viene registrato a 30 secondi e aggiornato a fine brano con la durata reale.
+- **Badge:** il badge di stato mostra in tempo reale quanti secondi mancano alla soglia.
+- **Dove sono salvati i dati:** SpotLite tiene un elenco degli ascolti su disco (`wrapped_events.jsonl`, in `%APPDATA%\SpotLite` su PC e nella memoria dell'app su Android).
+
+### Wrapped condiviso tra PC e telefono
+
+Con il [SpotLite Wrapped Server](https://github.com/Shadow-fede/SpotLite-Server) (Docker, raggiungibile con Tailscale) PC e telefono si scambiano gli ascolti e mostrano le stesse statistiche:
+
+- **Configurazione:** inserisci indirizzo e codice di abbinamento in *Impostazioni → Wrapped condiviso* (desktop) o *Account → Wrapped condiviso* (Android).
+- **Ascolti doppi:** se PC e telefono seguono la stessa riproduzione Spotify Connect e registrano lo stesso ascolto, questo viene contato una sola volta.
+- **Senza collegamento:** se il server non è raggiungibile, gli ascolti restano in coda e vengono inviati appena possibile.
 
 ---
 

@@ -48,7 +48,7 @@ import java.util.function.Supplier;
 public class SpotLiteGuiApp extends JFrame implements SpotifyEngine.EngineListener {
 
     private static final Logger logger = LogManager.getLogger(SpotLiteGuiApp.class);
-    private static final String VERSION = "0.4.0";
+    private static final String VERSION = "1.0.0";
 
     private final SpotifyEngine engine;
     private final ExecutorService actions = Executors.newSingleThreadExecutor(r -> {
@@ -2175,13 +2175,15 @@ public class SpotLiteGuiApp extends JFrame implements SpotifyEngine.EngineListen
 
     private void updateWrappedPill(TrackInfo track, long posMs) {
         boolean playing = engine.getPlaybackState() == PlaybackState.PLAYING;
-        long threshold = track.getDurationMs() > 0 && track.getDurationMs() < 60_000 ? track.getDurationMs() / 2 : 30_000;
+        long threshold = track.wrappedThresholdMs();
         if (track.getUri() == null || track.getUri().isBlank()) {
             npWrapped.set("Wrapped: in attesa di riproduzione", Theme.TEXT_2);
-        } else if (track.isScrobbled() || track.isWrappedEligible() || posMs >= threshold) {
+        } else if (track.isPreview()) {
+            npWrapped.set("Anteprima: non conta per il Wrapped", Theme.TEXT_2);
+        } else if (track.isScrobbled() || track.isWrappedEligible()) {
             npWrapped.set("Ascolto valido per il tuo Wrapped", Theme.ACCENT);
         } else if (playing) {
-            long remaining = Math.max(0, (threshold - posMs) / 1000);
+            long remaining = Math.max(0, (threshold - track.getListenedMs() + 999) / 1000);
             npWrapped.set("Wrapped: ancora " + remaining + " s di ascolto", Theme.WARNING);
         } else {
             npWrapped.set("Wrapped: in pausa", Theme.TEXT_2);

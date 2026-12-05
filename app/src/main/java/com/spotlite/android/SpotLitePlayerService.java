@@ -83,6 +83,8 @@ public class SpotLitePlayerService extends Service {
     private String currentUri = "";
     /** Id dell'ascolto Wrapped del brano corrente: la durata viene aggiornata a fine brano. */
     private String currentScrobbleId = null;
+    /** Ora (epoch ms) di inizio del brano corrente, stimata dalla prima posizione in riproduzione. */
+    private long trackStartWall = 0;
     private boolean hasTrack = false;
 
     public class LocalBinder extends Binder {
@@ -206,15 +208,12 @@ public class SpotLitePlayerService extends Service {
         String safeTitle = (title != null && !title.isBlank()) ? title : "Brano";
         String safeArtist = (artist != null && !artist.isBlank()) ? artist : "";
         String safeAlbum = album != null ? album : "";
-        boolean changed = !hasTrack || !safeTitle.equals(currentTitle) || !safeArtist.equals(currentArtist);
+        boolean sameUri = uri != null && !uri.isBlank() && !currentUri.isEmpty();
+        boolean changed = !hasTrack || (sameUri ? !uri.equals(currentUri)
+                : !safeTitle.equals(currentTitle) || !safeArtist.equals(currentArtist));
         if (changed) {
-            checkAndRegisterWrappedScrobble();
-            finalizeWrappedScrobble();
-            currentScrobbleId = null;
+            startNewPlay();
             currentUri = "";
-            listenedMs = 0;
-            playingSince = isPlaying ? SystemClock.elapsedRealtime() : 0;
-            scrobbleRegisteredForCurrent = false;
             currentCover = null;
             hasTrack = true;
         }
@@ -233,9 +232,28 @@ public class SpotLitePlayerService extends Service {
         updateNotification();
     }
 
+    /** Chiude l'ascolto in corso (registrandolo se valido) e azzera il conteggio per un nuovo ascolto. */
+    private void startNewPlay() {
+        checkAndRegisterWrappedScrobble();
+        finalizeWrappedScrobble();
+        currentScrobbleId = null;
+        listenedMs = 0;
+        playingSince = isPlaying ? SystemClock.elapsedRealtime() : 0;
+        scrobbleRegisteredForCurrent = false;
+        trackStartWall = 0;
+        lastPositionMs = 0;
+    }
+
     /** Stato di riproduzione complessivo (locale o Spotify Connect) per notifica e Wrapped. */
     public void setPlaybackState(boolean playing, long positionMs) {
-        lastPositionMs = Math.max(0, positionMs);
+        long pos = Math.max(0, positionMs);
+        // Stesso brano ripartito da capo dopo essere arrivato quasi alla fine (ripeti brano): nuovo ascolto
+        if (hasTrack && playing && currentDurationMs > 0 && pos < 5_000
+                && lastPositionMs >= Math.max(currentDurationMs - 15_000, currentDurationMs / 2)) {
+            startNewPlay();
+        }
+        if (hasTrack && playing && trackStartWall == 0) trackStartWall = System.currentTimeMillis() - pos;
+        lastPositionMs = pos;
         if (playing != isPlaying) {
             long now = SystemClock.elapsedRealtime();
             if (playing) {
@@ -273,8 +291,9 @@ public class SpotLitePlayerService extends Service {
         long listened = listenedNow();
         if (listened >= threshold) {
             scrobbleRegisteredForCurrent = true;
+            long startedAt = trackStartWall > 0 ? trackStartWall : System.currentTimeMillis() - listened;
             currentScrobbleId = wrappedManager.recordScrobble(currentUri, currentTitle, currentArtist, currentAlbum,
-                    System.currentTimeMillis() - listened, listened / 1000, currentDurationMs / 1000);
+                    startedAt, listened / 1000, currentDurationMs / 1000);
             if (listener != null) listener.onWrappedScrobbleEligible();
             Log.i(TAG, "Ascolto Wrapped registrato: " + currentTitle + " (" + listened / 1000 + "s)");
         }

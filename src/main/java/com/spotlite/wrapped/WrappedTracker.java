@@ -174,8 +174,9 @@ public class WrappedTracker {
     // Registrazione
     // =====================================================================================
 
+    /** Registra un brano terminato; {@code playedMs} = tempo ascoltato davvero (senza salti né pause). */
     public void recordTrack(TrackInfo track, long playedMs) {
-        if (track == null || track.getTitle().isEmpty() || track.getArtist().isEmpty()) {
+        if (track == null || track.getTitle().isEmpty() || track.getArtist().isEmpty() || track.isPreview()) {
             return;
         }
         boolean qualified;
@@ -192,8 +193,9 @@ public class WrappedTracker {
             if (qualified) {
                 sessionTracksCompleted++;
                 sessionListeningSeconds += playedSecs;
+                long startedAt = track.getStartedAtWall() > 0 ? track.getStartedAtWall() : System.currentTimeMillis() - playedMs;
                 log.addLocalPlay(track.getUri(), track.getTitle(), track.getArtist(), track.getAlbum(),
-                        System.currentTimeMillis() - playedMs, playedSecs, totalSecs);
+                        startedAt, totalSecs > 0 ? Math.min(playedSecs, totalSecs) : playedSecs, totalSecs);
             } else {
                 stats.totalTracksSkipped++;
             }
