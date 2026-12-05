@@ -173,7 +173,9 @@ public class SpotLitePlayerService extends Service {
             if (ACTION_TOGGLE.equals(action)) action = isPlaying ? ACTION_PAUSE : ACTION_PLAY;
             dispatchRemote(action, -1);
         }
-        return START_STICKY;
+        // Dopo una chiusura del processo il brano non può ripartire da solo (e Android vieta il servizio in primo piano
+        // avviato dal background): niente riavvio automatico
+        return START_NOT_STICKY;
     }
 
     private void dispatchRemote(String action, long pos) {
