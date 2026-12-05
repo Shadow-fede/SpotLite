@@ -8,6 +8,7 @@ import com.spotlite.lyrics.Lyrics;
 import com.spotlite.lyrics.LyricsService;
 import com.spotlite.models.*;
 import com.spotlite.wrapped.PlayedTrackEntry;
+import com.spotlite.wrapped.WrappedLog;
 import com.spotlite.wrapped.WrappedTracker;
 
 import org.apache.logging.log4j.LogManager;
@@ -135,6 +136,9 @@ public class SpotLiteGuiApp extends JFrame implements SpotifyEngine.EngineListen
 
     // Wrapped
     private Ui.StatCard wrMinutes, wrTracks, wrStreak;
+    private JLabel wrBannerSub, wrSyncStatus;
+    private Ui.TextInput settingsWrappedUrl, settingsWrappedToken;
+    private JLabel settingsWrappedStatus;
     private JPanel wrArtists, wrTopTracks;
     private final SimpleTableModel historyModel = new SimpleTableModel("Orario", "Brano", "Artista", "Ascolto", "Wrapped");
 
@@ -204,6 +208,12 @@ public class SpotLiteGuiApp extends JFrame implements SpotifyEngine.EngineListen
 
         installShortcuts(root);
         showPage("NOW");
+
+        // Statistiche Wrapped aggiornate (ascolto registrato o sincronizzazione completata)
+        engine.getTracker().addChangeListener(() -> SwingUtilities.invokeLater(() -> {
+            if ("WRAPPED".equals(currentPage)) refreshWrapped();
+            if (settingsWrappedStatus != null) settingsWrappedStatus.setText(engine.getTracker().syncStatus());
+        }));
     }
 
     private static Image appIcon(int size) {
@@ -267,7 +277,10 @@ public class SpotLiteGuiApp extends JFrame implements SpotifyEngine.EngineListen
         ambient.setStrength("NOW".equals(id) ? 1f : 0.45f);
         switch (id) {
             case "LIBRARY" -> { if (playlistModel.isEmpty() && engine.getAccessToken() != null) reloadPlaylists(); }
-            case "WRAPPED" -> refreshWrapped();
+            case "WRAPPED" -> {
+                refreshWrapped();
+                engine.getTracker().syncNow();
+            }
             case "DEVICES" -> refreshDevices();
             case "QUEUE" -> refreshQueue(true);
             case "LYRICS" -> loadLyricsForCurrent();
@@ -1306,7 +1319,10 @@ public class SpotLiteGuiApp extends JFrame implements SpotifyEngine.EngineListen
         banner.setLayout(new BorderLayout(0, 4));
         banner.setBorder(new EmptyBorder(26, 28, 26, 28));
         banner.add(Ui.label("Il tuo Wrapped", Theme.font(Font.BOLD, 30), Color.WHITE), BorderLayout.NORTH);
-        banner.add(Ui.label("Gli ascolti di almeno 30 secondi registrati da SpotLite, salvati sul tuo PC.", Theme.BODY, new Color(255, 255, 255, 210)), BorderLayout.CENTER);
+        wrBannerSub = Ui.label("Gli ascolti di almeno 30 secondi registrati da SpotLite, salvati sul tuo PC.", Theme.BODY, new Color(255, 255, 255, 210));
+        banner.add(wrBannerSub, BorderLayout.CENTER);
+        wrSyncStatus = Ui.label(" ", Theme.SMALL, new Color(255, 255, 255, 170));
+        banner.add(wrSyncStatus, BorderLayout.SOUTH);
         c.gridy = 0; content.add(banner, c);
 
         JPanel metrics = Ui.transparent(new GridLayout(1, 3, 14, 0));
@@ -1384,6 +1400,14 @@ public class SpotLiteGuiApp extends JFrame implements SpotifyEngine.EngineListen
 
     private void refreshWrapped() {
         WrappedTracker tr = engine.getTracker();
+        if (tr.isSyncConfigured()) {
+            int n = tr.devices().size();
+            wrBannerSub.setText("Gli ascolti di almeno 30 secondi di tutti i tuoi dispositivi SpotLite"
+                    + (n > 1 ? " (" + n + " dispositivi)." : "."));
+        } else {
+            wrBannerSub.setText("Gli ascolti di almeno 30 secondi registrati da SpotLite, salvati sul tuo PC.");
+        }
+        wrSyncStatus.setText(tr.isSyncConfigured() ? tr.syncStatus() : " ");
         long mins = tr.getStats().totalListeningSeconds / 60;
         wrMinutes.setValue(mins >= 120 ? String.format(Locale.ITALIAN, "%.1f ore", mins / 60.0) : mins + " min");
         wrTracks.setValue(String.valueOf(tr.getStats().totalTracksCompleted));
@@ -1698,10 +1722,78 @@ public class SpotLiteGuiApp extends JFrame implements SpotifyEngine.EngineListen
             }
         });
         about.add(folder, BorderLayout.EAST);
-        c.gridy = 3; content.add(about, c);
+        c.gridy = 4; content.add(about, c);
 
-        c.gridy = 4; c.weighty = 1; content.add(Box.createGlue(), c);
+        c.gridy = 3; content.add(buildWrappedSyncCard(), c);
+
+        c.gridy = 5; c.weighty = 1; content.add(Box.createGlue(), c);
         return Theme.scroll(content);
+    }
+
+    /** Collegamento al SpotLite Wrapped Server: statistiche Wrapped comuni a PC e telefono. */
+    private JComponent buildWrappedSyncCard() {
+        Ui.RoundedPanel card = new Ui.RoundedPanel(new GridBagLayout(), Theme.SURFACE, 18);
+        card.setBorderColor(Theme.OUTLINE);
+        card.setBorder(new EmptyBorder(20, 22, 20, 22));
+        GridBagConstraints f = new GridBagConstraints();
+        f.gridx = 0; f.fill = GridBagConstraints.HORIZONTAL; f.weightx = 1; f.anchor = GridBagConstraints.WEST;
+        AppConfig cfg = engine.getConfig();
+
+        f.gridy = 0; card.add(Ui.label("Wrapped condiviso", Theme.H3, Theme.TEXT), f);
+        JTextArea help = Ui.paragraph("Collega SpotLite al tuo SpotLite Wrapped Server (raggiungibile con Tailscale) per avere "
+                + "le stesse statistiche su PC e telefono. Indirizzo e codice di abbinamento si ottengono dal server.", Theme.SMALL, Theme.TEXT_2);
+        f.gridy = 1; f.insets = new Insets(8, 0, 0, 0); card.add(help, f);
+
+        f.gridy = 2; f.insets = new Insets(16, 0, 6, 0); card.add(Ui.overline("Indirizzo del server"), f);
+        settingsWrappedUrl = new Ui.TextInput("https://nome-server.nome-rete.ts.net", null, false);
+        settingsWrappedUrl.setText(cfg.getWrappedServerUrl());
+        f.gridy = 3; f.insets = new Insets(0, 0, 0, 0); card.add(settingsWrappedUrl, f);
+
+        f.gridy = 4; f.insets = new Insets(16, 0, 6, 0); card.add(Ui.overline("Codice di abbinamento"), f);
+        settingsWrappedToken = new Ui.TextInput("Codice mostrato dal server", null, false);
+        settingsWrappedToken.setText(cfg.getWrappedServerToken());
+        f.gridy = 5; f.insets = new Insets(0, 0, 0, 0); card.add(settingsWrappedToken, f);
+
+        JPanel btns = Ui.transparent(new FlowLayout(FlowLayout.LEFT, 0, 0));
+        Ui.PillButton saveBtn = new Ui.PillButton("Salva e sincronizza", Icons.Type.CHECK, Ui.PillStyle.PRIMARY);
+        saveBtn.addActionListener(e -> saveWrappedSync());
+        Ui.PillButton checkBtn = new Ui.PillButton("Verifica collegamento", Icons.Type.REFRESH, Ui.PillStyle.SECONDARY);
+        checkBtn.addActionListener(e -> checkWrappedSync());
+        btns.add(saveBtn);
+        btns.add(Box.createHorizontalStrut(8));
+        btns.add(checkBtn);
+        f.gridy = 6; f.insets = new Insets(20, 0, 0, 0); card.add(btns, f);
+
+        settingsWrappedStatus = Ui.label(engine.getTracker().syncStatus(), Theme.SMALL, Theme.TEXT_2);
+        f.gridy = 7; f.insets = new Insets(12, 0, 0, 0); card.add(settingsWrappedStatus, f);
+        return card;
+    }
+
+    private void saveWrappedSync() {
+        String url = WrappedLog.normalizeUrl(settingsWrappedUrl.getText());
+        String token = settingsWrappedToken.getText().trim();
+        settingsWrappedUrl.setText(url);
+        AppConfig c = engine.getConfig().copy();
+        c.setWrappedServerUrl(url);
+        c.setWrappedServerToken(token);
+        settingsWrappedStatus.setText(url.isEmpty() || token.isEmpty()
+                ? "Sincronizzazione disattivata: le statistiche restano su questo PC."
+                : "Sincronizzazione in corso…");
+        run(() -> {
+            engine.updateConfig(c);
+            engine.getTracker().syncNow();
+        });
+    }
+
+    private void checkWrappedSync() {
+        String url = settingsWrappedUrl.getText();
+        String token = settingsWrappedToken.getText();
+        settingsWrappedStatus.setText("Verifica in corso…");
+        run(() -> {
+            WrappedLog.SyncResult r = WrappedTracker.checkServer(url, token);
+            SwingUtilities.invokeLater(() -> settingsWrappedStatus.setText(
+                    r.ok() ? "✓ Server raggiungibile e codice corretto" : r.message()));
+        });
     }
 
     private void saveSettings() {

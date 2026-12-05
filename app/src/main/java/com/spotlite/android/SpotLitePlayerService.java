@@ -80,6 +80,9 @@ public class SpotLitePlayerService extends Service {
     private long listenedMs = 0;
     private long playingSince = 0;
     private boolean scrobbleRegisteredForCurrent = false;
+    private String currentUri = "";
+    /** Id dell'ascolto Wrapped del brano corrente: la durata viene aggiornata a fine brano. */
+    private String currentScrobbleId = null;
     private boolean hasTrack = false;
 
     public class LocalBinder extends Binder {
@@ -196,12 +199,19 @@ public class SpotLitePlayerService extends Service {
 
     /** Imposta il brano corrente (azzera il conteggio Wrapped se è un brano diverso). */
     public void updateTrack(String title, String artist, String album, long durationMs) {
+        updateTrack(null, title, artist, album, durationMs);
+    }
+
+    public void updateTrack(String uri, String title, String artist, String album, long durationMs) {
         String safeTitle = (title != null && !title.isBlank()) ? title : "Brano";
         String safeArtist = (artist != null && !artist.isBlank()) ? artist : "";
         String safeAlbum = album != null ? album : "";
         boolean changed = !hasTrack || !safeTitle.equals(currentTitle) || !safeArtist.equals(currentArtist);
         if (changed) {
             checkAndRegisterWrappedScrobble();
+            finalizeWrappedScrobble();
+            currentScrobbleId = null;
+            currentUri = "";
             listenedMs = 0;
             playingSince = isPlaying ? SystemClock.elapsedRealtime() : 0;
             scrobbleRegisteredForCurrent = false;
@@ -211,6 +221,7 @@ public class SpotLitePlayerService extends Service {
         currentTitle = safeTitle;
         currentArtist = safeArtist;
         currentAlbum = safeAlbum;
+        if (uri != null && !uri.isBlank()) currentUri = uri;
         if (durationMs > 0) currentDurationMs = durationMs;
         publishMetadata();
         updateNotification();
@@ -232,6 +243,7 @@ public class SpotLitePlayerService extends Service {
             } else if (playingSince > 0) {
                 listenedMs += now - playingSince;
                 playingSince = 0;
+                finalizeWrappedScrobble();
             }
             isPlaying = playing;
             if (wakeLock != null) {
@@ -261,10 +273,19 @@ public class SpotLitePlayerService extends Service {
         long listened = listenedNow();
         if (listened >= threshold) {
             scrobbleRegisteredForCurrent = true;
-            wrappedManager.recordScrobble(currentTitle, currentArtist, listened / 1000);
+            currentScrobbleId = wrappedManager.recordScrobble(currentUri, currentTitle, currentArtist, currentAlbum,
+                    System.currentTimeMillis() - listened, listened / 1000, currentDurationMs / 1000);
             if (listener != null) listener.onWrappedScrobbleEligible();
             Log.i(TAG, "Ascolto Wrapped registrato: " + currentTitle + " (" + listened / 1000 + "s)");
         }
+    }
+
+    /** Aggiorna l'ascolto già registrato con il tempo effettivo (limitato alla durata del brano). */
+    private void finalizeWrappedScrobble() {
+        if (currentScrobbleId == null) return;
+        long sec = listenedNow() / 1000;
+        if (currentDurationMs > 0) sec = Math.min(sec, currentDurationMs / 1000);
+        wrappedManager.extendScrobble(currentScrobbleId, sec);
     }
 
     public boolean isCurrentScrobbled() {
@@ -441,6 +462,7 @@ public class SpotLitePlayerService extends Service {
     @Override
     public void onDestroy() {
         checkAndRegisterWrappedScrobble();
+        finalizeWrappedScrobble();
         if (wakeLock != null && wakeLock.isHeld()) {
             try { wakeLock.release(); } catch (Exception ignored) {}
         }

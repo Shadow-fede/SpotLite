@@ -206,10 +206,62 @@ public class SpotLiteUnitTests {
             System.err.println("[FAIL] Test 12: parser LRC → " + lrc);
         }
 
+        // Test 13: Elenco degli ascolti Wrapped (registrazione, durata massima, baseline, ricarica da file, statistiche)
+        total++;
+        String wrappedFail = testWrappedLog();
+        if (wrappedFail == null) {
+            System.out.println("[PASS] Test 13: Elenco ascolti Wrapped: unione, baseline una sola volta, ricarica e statistiche");
+            passed++;
+        } else {
+            System.err.println("[FAIL] Test 13: " + wrappedFail);
+        }
+
         System.out.println("====================================================");
         System.out.printf("  Esito Test: %d/%d superati con successo!%n", passed, total);
         System.out.println("====================================================");
         // Codice di uscita != 0 se qualcosa fallisce, così la CI non risulta verde per errore
         System.exit(passed == total ? 0 : 1);
+    }
+
+    /** null se tutto va bene, altrimenti la descrizione del primo controllo fallito. */
+    private static String testWrappedLog() {
+        try {
+            java.io.File dir = java.nio.file.Files.createTempDirectory("spotlite-wrapped-test").toFile();
+            dir.deleteOnExit();
+            com.spotlite.wrapped.WrappedLog log = new com.spotlite.wrapped.WrappedLog(dir, "desktop", "PC di prova");
+            java.time.LocalDate today = java.time.LocalDate.now();
+            long now = System.currentTimeMillis();
+
+            com.spotlite.wrapped.WrappedLog.Baseline base = new com.spotlite.wrapped.WrappedLog.Baseline(600, 4,
+                    List.of(new com.spotlite.wrapped.WrappedLog.Entry("Artista, Ospite", "", 4, 600)),
+                    List.of(new com.spotlite.wrapped.WrappedLog.Entry("Brano", "Artista", 4, 600)),
+                    com.spotlite.wrapped.WrappedLog.streakDays(today.minusDays(1).toString(), 2));
+            if (!log.addBaselineOnce(base)) return "baseline non importata";
+            if (log.addBaselineOnce(base)) return "baseline importata due volte";
+
+            var e1 = log.addLocalPlay("spotify:track:1", "brano", "ARTISTA, Feat", "Album \"virgolette\"\n", now - 200_000, 40, 200);
+            log.addLocalPlay("spotify:track:2", "Altro", "Altro Artista", "", now - 100_000, 120, 130);
+            if (!log.extendListened(e1.id, 190)) return "ascolto non allungato";
+            if (log.extendListened(e1.id, 50)) return "ascolto accorciato";
+
+            var s = log.summary(today);
+            if (s.totalTracks() != 6) return "brani totali " + s.totalTracks();
+            if (s.totalSeconds() != 600 + 190 + 120) return "secondi totali " + s.totalSeconds();
+            if (s.streakDays() != 3) return "serie di giorni " + s.streakDays();
+            if (!s.artists().get(0).name().equals("Artista") || s.artists().get(0).count() != 5) return "artista " + s.artists().get(0);
+            if (s.tracks().get(0).count() != 5) return "brano " + s.tracks().get(0);
+            if (log.pendingCount() != 3) return "da inviare " + log.pendingCount();
+
+            // Ricarica da file: stesso risultato, stesso dispositivo, testo con caratteri speciali intatto
+            com.spotlite.wrapped.WrappedLog again = new com.spotlite.wrapped.WrappedLog(dir, "desktop", "");
+            var s2 = again.summary(today);
+            if (!again.getDeviceId().equals(log.getDeviceId())) return "id dispositivo cambiato";
+            if (s2.totalSeconds() != s.totalSeconds() || s2.totalTracks() != s.totalTracks() || again.size() != 3) return "ricarica diversa";
+            if (again.pendingCount() != 3 || !again.isBaselineDone()) return "stato non ricaricato";
+            if (again.sync("", "x").ok()) return "sincronizzazione senza server riuscita";
+            return null;
+        } catch (Exception e) {
+            return e.toString();
+        }
     }
 }

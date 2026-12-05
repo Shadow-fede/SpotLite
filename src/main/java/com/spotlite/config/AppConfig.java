@@ -18,6 +18,9 @@ public class AppConfig {
     private String preferredUi = "gui"; // "gui" or "tui"
     private String clientId = null;
     private boolean includeCollaborativePlaylists = false;
+    // SpotLite Wrapped Server (facoltativo): statistiche Wrapped condivise tra i dispositivi
+    private String wrappedServerUrl = "";
+    private String wrappedServerToken = "";
 
     public AppConfig() {}
 
@@ -71,6 +74,8 @@ public class AppConfig {
                     String cid = json.getString("client_id", null);
                     config.clientId = (cid != null && !cid.isBlank()) ? cid : null;
                     config.includeCollaborativePlaylists = json.getBoolean("include_collaborative_playlists", false);
+                    config.wrappedServerUrl = json.getString("wrapped_server_url", "");
+                    config.wrappedServerToken = json.getString("wrapped_server_token", "");
                     return config;
                 }
             } catch (Exception e) {
@@ -96,6 +101,8 @@ public class AppConfig {
                 json.put("client_id", clientId);
             }
             json.put("include_collaborative_playlists", includeCollaborativePlaylists);
+            if (!wrappedServerUrl.isBlank()) json.put("wrapped_server_url", wrappedServerUrl);
+            if (!wrappedServerToken.isBlank()) json.put("wrapped_server_token", wrappedServerToken);
             Files.writeString(path, json.toPrettyString(0), StandardCharsets.UTF_8);
         } catch (IOException e) {
             System.err.println("Impossibile salvare la configurazione: " + e.getMessage());
@@ -124,6 +131,12 @@ public class AppConfig {
     public boolean isIncludeCollaborativePlaylists() { return includeCollaborativePlaylists; }
     public void setIncludeCollaborativePlaylists(boolean include) { this.includeCollaborativePlaylists = include; }
 
+    public String getWrappedServerUrl() { return wrappedServerUrl; }
+    public void setWrappedServerUrl(String url) { this.wrappedServerUrl = url == null ? "" : url.trim(); }
+
+    public String getWrappedServerToken() { return wrappedServerToken; }
+    public void setWrappedServerToken(String token) { this.wrappedServerToken = token == null ? "" : token.trim(); }
+
     public AppConfig copy() {
         AppConfig c = new AppConfig();
         c.deviceName = this.deviceName;
@@ -133,6 +146,8 @@ public class AppConfig {
         c.preferredUi = this.preferredUi;
         c.clientId = this.clientId;
         c.includeCollaborativePlaylists = this.includeCollaborativePlaylists;
+        c.wrappedServerUrl = this.wrappedServerUrl;
+        c.wrappedServerToken = this.wrappedServerToken;
         return c;
     }
 }

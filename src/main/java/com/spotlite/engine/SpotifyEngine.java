@@ -76,6 +76,7 @@ public class SpotifyEngine {
     public SpotifyEngine(AppConfig config, WrappedTracker tracker) {
         this.config = config;
         this.tracker = tracker;
+        tracker.configureSync(config.getWrappedServerUrl(), config.getWrappedServerToken());
         this.monitor = new SystemMonitor();
         this.apiClient = new SpotifyApiClient();
         this.audioPlayer = new AudioPlayer();
@@ -1259,7 +1260,14 @@ public class SpotifyEngine {
         this.config.setInitialVolume(newConfig.getInitialVolume());
         this.config.setPreferredUi(newConfig.getPreferredUi());
         this.config.setIncludeCollaborativePlaylists(newConfig.isIncludeCollaborativePlaylists());
+        boolean wrappedChanged = !this.config.getWrappedServerUrl().equals(newConfig.getWrappedServerUrl())
+                || !this.config.getWrappedServerToken().equals(newConfig.getWrappedServerToken());
+        this.config.setWrappedServerUrl(newConfig.getWrappedServerUrl());
+        this.config.setWrappedServerToken(newConfig.getWrappedServerToken());
         this.config.save();
+        if (wrappedChanged) {
+            tracker.configureSync(this.config.getWrappedServerUrl(), this.config.getWrappedServerToken());
+        }
 
         // La qualita' di librespot si legge all'avvio: se cambia, il motore nativo viene riavviato
         if (librespotEngine.setBitrate(newConfig.getBitrate()) && librespotEngine.isRunning()) {
@@ -1280,6 +1288,7 @@ public class SpotifyEngine {
     public void shutdown() {
         logger.info("[ENGINE] Chiusura controllata di SpotifyEngine in corso...");
         this.isRunning = false;
+        if (tracker != null) tracker.shutdown();
         if (backgroundPlayer != null) {
             logger.info("[ENGINE] Arresto background player...");
             backgroundPlayer.stop();

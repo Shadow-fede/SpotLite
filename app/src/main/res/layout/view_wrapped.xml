@@ -20,12 +20,23 @@
             android:textAppearance="@style/SL.Text.Display" />
 
         <TextView
+            android:id="@+id/tvWrappedSubtitle"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginStart="4dp"
             android:layout_marginTop="4dp"
             android:text="Un ascolto conta dopo almeno 30 secondi"
             android:textAppearance="@style/SL.Text.Body" />
+
+        <TextView
+            android:id="@+id/tvWrappedSync"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="4dp"
+            android:layout_marginTop="2dp"
+            android:textColor="@color/sl_text_tertiary"
+            android:textSize="12sp"
+            android:visibility="gone" />
 
         <!-- Card principale minuti -->
         <com.google.android.material.card.MaterialCardView

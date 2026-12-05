@@ -160,7 +160,14 @@ public class MainActivity extends AppCompatActivity implements SpotLitePlayerSer
     // Account
     private TextView tvUserName, tvUserAccountStatus, tvPlaybackEngine, tvAppVersion;
     private MaterialButton btnLoginSpotify, btnManualCode, btnLogoutSpotify, btnSaveClientId, btnSettingsDevices;
-    private EditText etClientId;
+    private EditText etClientId, etWrappedUrl, etWrappedToken;
+    private TextView tvWrappedSubtitle, tvWrappedSync, tvWrappedSyncStatus;
+    private MaterialButton btnWrappedSave, btnWrappedCheck;
+    /** Aggiorna Wrapped e stato della sincronizzazione quando cambiano le statistiche. */
+    private final Runnable wrappedChanged = () -> {
+        if (viewWrapped != null && viewWrapped.getVisibility() == View.VISIBLE) updateWrappedUi();
+        if (tvWrappedSyncStatus != null) tvWrappedSyncStatus.setText(wrappedManager.syncStatus());
+    };
     private MaterialButtonToggleGroup toggleQuality;
     private TextView tvQualityInfo;
 
@@ -271,6 +278,7 @@ public class MainActivity extends AppCompatActivity implements SpotLitePlayerSer
 
         apiClient = new AndroidSpotifyClient(this);
         wrappedManager = WrappedManager.get(this);
+        wrappedManager.addListener(wrappedChanged);
         imageLoader = ImageLoader.get(this);
 
         initViews();
@@ -303,6 +311,7 @@ public class MainActivity extends AppCompatActivity implements SpotLitePlayerSer
         super.onResume();
         isResumed = true;
         lastRemotePoll = 0;
+        wrappedManager.syncNow();
     }
 
     @Override
@@ -320,6 +329,7 @@ public class MainActivity extends AppCompatActivity implements SpotLitePlayerSer
 
     @Override
     protected void onDestroy() {
+        wrappedManager.removeListener(wrappedChanged);
         handler.removeCallbacksAndMessages(null);
         searchDebounceHandler.removeCallbacksAndMessages(null);
         if (apiClient != null) apiClient.stopLocalAuthServer();
@@ -406,6 +416,8 @@ public class MainActivity extends AppCompatActivity implements SpotLitePlayerSer
         tvWrappedStreak = viewWrapped.findViewById(R.id.tvWrappedStreak);
         llTopArtists = viewWrapped.findViewById(R.id.llTopArtists);
         llTopTracks = viewWrapped.findViewById(R.id.llTopTracks);
+        tvWrappedSubtitle = viewWrapped.findViewById(R.id.tvWrappedSubtitle);
+        tvWrappedSync = viewWrapped.findViewById(R.id.tvWrappedSync);
 
         tvUserName = viewSettings.findViewById(R.id.tvUserName);
         tvUserAccountStatus = viewSettings.findViewById(R.id.tvUserAccountStatus);
@@ -417,6 +429,11 @@ public class MainActivity extends AppCompatActivity implements SpotLitePlayerSer
         btnSaveClientId = viewSettings.findViewById(R.id.btnSaveClientId);
         btnSettingsDevices = viewSettings.findViewById(R.id.btnSettingsDevices);
         etClientId = viewSettings.findViewById(R.id.etClientId);
+        etWrappedUrl = viewSettings.findViewById(R.id.etWrappedUrl);
+        etWrappedToken = viewSettings.findViewById(R.id.etWrappedToken);
+        tvWrappedSyncStatus = viewSettings.findViewById(R.id.tvWrappedSyncStatus);
+        btnWrappedSave = viewSettings.findViewById(R.id.btnWrappedSave);
+        btnWrappedCheck = viewSettings.findViewById(R.id.btnWrappedCheck);
         toggleQuality = viewSettings.findViewById(R.id.toggleQuality);
         tvQualityInfo = viewSettings.findViewById(R.id.tvQualityInfo);
 
@@ -451,6 +468,7 @@ public class MainActivity extends AppCompatActivity implements SpotLitePlayerSer
                 loadPlaylists();
             } else if (id == R.id.nav_item_wrapped) {
                 updateWrappedUi();
+                wrappedManager.syncNow();
             } else if (id == R.id.nav_item_settings) {
                 updateAccountUi();
             }
@@ -1180,7 +1198,7 @@ public class MainActivity extends AppCompatActivity implements SpotLitePlayerSer
         if (t != null && t.durationMs() > 0) durationMs = t.durationMs();
         renderTrackInfo();
         if (playerService != null && t != null) {
-            playerService.updateTrack(t.name(), t.artist(), t.album(), t.durationMs());
+            playerService.updateTrack(t.uri(), t.name(), t.artist(), t.album(), t.durationMs());
         }
         if (searchAdapter != null) searchAdapter.setCurrentUri(currentUri);
         if (playlistTracksAdapter != null) playlistTracksAdapter.setCurrentUri(currentUri);
@@ -1580,6 +1598,27 @@ public class MainActivity extends AppCompatActivity implements SpotLitePlayerSer
                 toast("Client ID salvato: effettua di nuovo l'accesso");
             }
         });
+
+        // Wrapped condiviso (SpotLite Wrapped Server)
+        etWrappedUrl.setText(wrappedManager.getServerUrl());
+        etWrappedToken.setText(wrappedManager.getServerToken());
+        tvWrappedSyncStatus.setText(wrappedManager.syncStatus());
+        btnWrappedSave.setOnClickListener(v -> {
+            String url = textOf(etWrappedUrl);
+            String token = textOf(etWrappedToken);
+            wrappedManager.configure(url, token);
+            etWrappedUrl.setText(wrappedManager.getServerUrl());
+            hideKeyboard();
+            tvWrappedSyncStatus.setText(wrappedManager.isSyncConfigured()
+                    ? "Sincronizzazione in corso…"
+                    : "Sincronizzazione disattivata: le statistiche restano su questo telefono.");
+        });
+        btnWrappedCheck.setOnClickListener(v -> {
+            tvWrappedSyncStatus.setText("Verifica in corso…");
+            hideKeyboard();
+            wrappedManager.check(textOf(etWrappedUrl), textOf(etWrappedToken), r ->
+                    tvWrappedSyncStatus.setText(r.ok() ? "✓ Server raggiungibile e codice corretto" : r.message()));
+        });
     }
 
     private void updateAccountUi() {
@@ -1622,7 +1661,20 @@ public class MainActivity extends AppCompatActivity implements SpotLitePlayerSer
     // Wrapped
     // =====================================================================================
 
+    private static String textOf(EditText et) {
+        return et.getText() != null ? et.getText().toString().trim() : "";
+    }
+
     private void updateWrappedUi() {
+        if (wrappedManager.isSyncConfigured()) {
+            int n = wrappedManager.deviceCount();
+            tvWrappedSubtitle.setText("Ascolti di almeno 30 secondi da tutti i tuoi dispositivi" + (n > 1 ? " (" + n + ")" : ""));
+            tvWrappedSync.setText(wrappedManager.syncStatus());
+            tvWrappedSync.setVisibility(View.VISIBLE);
+        } else {
+            tvWrappedSubtitle.setText("Un ascolto conta dopo almeno 30 secondi");
+            tvWrappedSync.setVisibility(View.GONE);
+        }
         long minutes = wrappedManager.getTotalMinutes();
         tvWrappedMinutes.setText(minutes >= 120
                 ? String.format(Locale.ITALIAN, "%.1f ore", minutes / 60.0)
