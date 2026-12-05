@@ -31,6 +31,8 @@
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
+                    android:ellipsize="end"
+                    android:singleLine="true"
                     android:text="In riproduzione da"
                     android:textAppearance="@style/SL.Text.Overline" />
 
@@ -48,9 +50,9 @@
 
             <ImageButton
                 android:id="@+id/btnLyrics"
-                android:layout_width="44dp"
+                android:layout_width="40dp"
                 android:layout_height="44dp"
-                android:layout_marginStart="8dp"
+                android:layout_marginStart="4dp"
                 android:background="?attr/selectableItemBackgroundBorderless"
                 android:contentDescription="Testo del brano"
                 android:src="@drawable/ic_lyrics"
@@ -58,9 +60,9 @@
 
             <ImageButton
                 android:id="@+id/btnQueue"
-                android:layout_width="44dp"
+                android:layout_width="40dp"
                 android:layout_height="44dp"
-                android:layout_marginStart="8dp"
+                android:layout_marginStart="0dp"
                 android:background="?attr/selectableItemBackgroundBorderless"
                 android:contentDescription="Coda di riproduzione"
                 android:src="@drawable/ic_queue"
