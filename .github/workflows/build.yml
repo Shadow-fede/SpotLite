@@ -43,13 +43,7 @@ jobs:
       # riconosce i pacchetti dell'API 37. Il runner ubuntu ha gia' un SDK con
       # cmdline-tools aggiornato: basta aggiungere piattaforma e build-tools.
       - name: Android SDK (API 37)
-        run: |
-          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
-          echo "ANDROID_HOME=$ANDROID_HOME"
-          "$SDKMANAGER" --version
-          yes | "$SDKMANAGER" --licenses > /dev/null || true
-          "$SDKMANAGER" --install "platform-tools" "platforms;android-37" "build-tools;34.0.0" "build-tools;36.0.0"
-          echo "sdk.dir=$ANDROID_HOME" > local.properties
+        run: bash .github/scripts/install-android-sdk.sh
 
       - name: Gradle
         uses: gradle/actions/setup-gradle@v4
@@ -107,13 +101,7 @@ jobs:
       # riconosce i pacchetti dell'API 37. Il runner ubuntu ha gia' un SDK con
       # cmdline-tools aggiornato: basta aggiungere piattaforma e build-tools.
       - name: Android SDK (API 37)
-        run: |
-          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
-          echo "ANDROID_HOME=$ANDROID_HOME"
-          "$SDKMANAGER" --version
-          yes | "$SDKMANAGER" --licenses > /dev/null || true
-          "$SDKMANAGER" --install "platform-tools" "platforms;android-37" "build-tools;34.0.0" "build-tools;36.0.0"
-          echo "sdk.dir=$ANDROID_HOME" > local.properties
+        run: bash .github/scripts/install-android-sdk.sh
 
       - name: Gradle
         uses: gradle/actions/setup-gradle@v4
