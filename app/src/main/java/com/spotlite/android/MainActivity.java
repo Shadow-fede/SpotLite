@@ -190,6 +190,12 @@ public class MainActivity extends AppCompatActivity implements SpotLitePlayerSer
     private long pendingSeekAt = 0;
     private boolean userDragging = false;
     private String expectedUri = "";
+    /**
+     * La finestra di brani inviata a Spotify Connect segue ancora il vecchio ordine (casuale
+     * attivato/disattivato durante l'ascolto): al prossimo cambio brano si corregge la coda,
+     * senza interrompere il brano in corso.
+     */
+    private boolean connectWindowStale = false;
     private long expectedAt = 0;
     private boolean isShuffle = false;
     private int repeatMode = REPEAT_OFF;
@@ -761,8 +767,11 @@ public class MainActivity extends AppCompatActivity implements SpotLitePlayerSer
             if (pos >= 0) applyReportedPosition(pos, playerService.isLocalPlaying());
         }
 
+        // Con la coda Connect da correggere, verso la fine del brano lo stato si legge ogni secondo
+        long pollEvery = REMOTE_POLL_MS;
+        if (connectWindowStale && durationMs > 0 && durationMs - currentPositionMs() < REMOTE_POLL_MS + 2000) pollEvery = 1000;
         if (isResumed && apiClient.isAuthenticated() && (mode == Mode.REMOTE || mode == Mode.NONE)
-                && now() - lastRemotePoll >= REMOTE_POLL_MS) {
+                && now() - lastRemotePoll >= pollEvery) {
             lastRemotePoll = now();
             pollRemoteState();
         }
@@ -817,6 +826,23 @@ public class MainActivity extends AppCompatActivity implements SpotLitePlayerSer
             return; // stato ancora relativo al brano precedente
         }
         if (sameUri(expectedUri, uri) || sameUri(expectedUri, altUri)) expectedUri = "";
+
+        // Spotify è passato al brano successivo della vecchia finestra: se non coincide con il
+        // successivo nel nuovo ordine (casuale/in ordine) si riparte da quello corretto.
+        if (connectWindowStale && !uri.isBlank() && !sameUri(uri, currentUri) && !sameUri(altUri, currentUri)
+                && currentQueueIndex() >= 0) {
+            int next = orderPos + 1;
+            if (next >= playOrder.size()) next = repeatMode == REPEAT_ALL ? 0 : -1;
+            if (next >= 0) {
+                AndroidSpotifyClient.SpotifyTrack expected = activeQueue.get(playOrder.get(next));
+                if (!sameUri(expected.uri(), uri) && !sameUri(expected.uri(), altUri)) {
+                    Log.i(TAG, "Coda Connect non aggiornata: riproduco il brano successivo del nuovo ordine");
+                    playAtOrderPos(next);
+                    return;
+                }
+            }
+            connectWindowStale = false;
+        }
 
         // Fine della coda inviata a Spotify: il player si ferma a 0 sullo stesso brano
         boolean ended = lastExtPlaying && !playing && pos >= 0 && pos < 1500
@@ -912,6 +938,7 @@ public class MainActivity extends AppCompatActivity implements SpotLitePlayerSer
         pendingSeekAt = now();
         expectedUri = track.uri();
         expectedAt = now();
+        connectWindowStale = false;
         lastExtPlaying = false;
         renderPlayState();
         renderProgress();
@@ -1068,11 +1095,11 @@ public class MainActivity extends AppCompatActivity implements SpotLitePlayerSer
             isShuffle = !isShuffle;
             int idx = currentQueueIndex();
             if (idx >= 0) {
+                // Solo il nuovo ordine della coda: il brano in corso continua senza ripartire.
+                // In modalità Connect la finestra già inviata a Spotify si corregge al prossimo brano.
                 rebuildPlayOrder(idx);
-                // In modalità Connect la coda inviata a Spotify va ricalcolata con il nuovo ordine
-                if ((mode == Mode.WEB_SDK || mode == Mode.REMOTE) && currentTrack != null) {
-                    startTrackPlayback(currentTrack, currentPositionMs());
-                }
+                if (mode == Mode.WEB_SDK || mode == Mode.REMOTE) connectWindowStale = true;
+                if (queueSheet != null && queueSheet.isShowing()) renderQueueSheet();
             }
             renderModes();
             toast(isShuffle ? "Riproduzione casuale attiva" : "Riproduzione in ordine");
