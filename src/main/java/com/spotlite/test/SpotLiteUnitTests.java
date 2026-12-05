@@ -184,6 +184,28 @@ public class SpotLiteUnitTests {
             System.err.println("[FAIL] Test 11: conteggio " + newSchema + "/" + legacySchema + ", liked=" + likedId);
         }
 
+        // Test 12: Parser LRC dei testi sincronizzati e ricerca binaria della riga corrente
+        total++;
+        List<com.spotlite.lyrics.Lyrics.Line> lrc = com.spotlite.lyrics.Lyrics.parseLrc(
+                "[ar:Artista]\n[00:12.30]Prima riga\n[00:15.5]Seconda\n[01:02.345][00:20.00]Ritornello\n[01:10.00]\nriga senza tempo");
+        com.spotlite.lyrics.Lyrics ly = new com.spotlite.lyrics.Lyrics(lrc, "", false, "test");
+        boolean lrcOk = lrc.size() == 5
+                && lrc.get(0).timeMs() == 12_300 && lrc.get(0).text().equals("Prima riga")
+                && lrc.get(1).timeMs() == 15_500
+                && lrc.get(2).timeMs() == 20_000 && lrc.get(2).text().equals("Ritornello")
+                && lrc.get(3).timeMs() == 62_345
+                && ly.indexAt(5_000) == -1 && ly.indexAt(12_300) == 0 && ly.indexAt(19_999) == 1
+                && ly.indexAt(61_000) == 2 && ly.indexAt(300_000) == 4
+                && com.spotlite.lyrics.Lyrics.cleanTitle("Yesterday - Remastered 2009").equals("Yesterday")
+                && com.spotlite.lyrics.Lyrics.cleanTitle("Song (feat. Someone)").equals("Song")
+                && com.spotlite.lyrics.Lyrics.primaryArtist("A, B & C").equals("A");
+        if (lrcOk) {
+            System.out.println("[PASS] Test 12: Parser LRC, riga corrente e pulizia del titolo per la ricerca del testo");
+            passed++;
+        } else {
+            System.err.println("[FAIL] Test 12: parser LRC → " + lrc);
+        }
+
         System.out.println("====================================================");
         System.out.printf("  Esito Test: %d/%d superati con successo!%n", passed, total);
         System.out.println("====================================================");

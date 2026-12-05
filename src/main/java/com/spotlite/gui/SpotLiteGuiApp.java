@@ -4,6 +4,8 @@ import com.spotlite.api.SpotifyApiClient;
 import com.spotlite.api.SpotifyApiException;
 import com.spotlite.config.AppConfig;
 import com.spotlite.engine.SpotifyEngine;
+import com.spotlite.lyrics.Lyrics;
+import com.spotlite.lyrics.LyricsService;
 import com.spotlite.models.*;
 import com.spotlite.wrapped.PlayedTrackEntry;
 import com.spotlite.wrapped.WrappedTracker;
@@ -78,6 +80,14 @@ public class SpotLiteGuiApp extends JFrame implements SpotifyEngine.EngineListen
     private int volumeBeforeMute = 50;
     private JLabel barVolumePct;
     private Ui.IconButton barQueue;
+    private Ui.IconButton barLyrics;
+
+    // Testo del brano: scaricato solo quando la pagina "Testo" è visibile
+    private final LyricsService lyricsService = new LyricsService(VERSION);
+    private LyricsView lyricsView;
+    private JLabel lyricsTrack, lyricsStatus;
+    private String lyricsShownKey = null;
+    private int lyricsGeneration = 0;
     private Timer volumeSendTimer;
     /** Volume scelto nell'interfaccia e non ancora inviato al motore (-1 = nessuno). */
     private volatile int pendingVolumeUiPct = -1;
@@ -177,6 +187,7 @@ public class SpotLiteGuiApp extends JFrame implements SpotifyEngine.EngineListen
         pages.setOpaque(false);
         pages.add(buildNowPlayingPage(), "NOW");
         pages.add(buildQueuePage(), "QUEUE");
+        pages.add(buildLyricsPage(), "LYRICS");
         pages.add(buildLibraryPage(), "LIBRARY");
         pages.add(buildSearchPage(), "SEARCH");
         pages.add(buildWrappedPage(), "WRAPPED");
@@ -215,6 +226,10 @@ public class SpotLiteGuiApp extends JFrame implements SpotifyEngine.EngineListen
         im.put(KeyStroke.getKeyStroke(KeyEvent.VK_F, InputEvent.CTRL_DOWN_MASK), "search");
         im.put(KeyStroke.getKeyStroke(KeyEvent.VK_UP, InputEvent.CTRL_DOWN_MASK), "volUp");
         im.put(KeyStroke.getKeyStroke(KeyEvent.VK_DOWN, InputEvent.CTRL_DOWN_MASK), "volDown");
+        im.put(KeyStroke.getKeyStroke(KeyEvent.VK_L, InputEvent.CTRL_DOWN_MASK), "lyrics");
+        am.put("lyrics", new AbstractAction() {
+            @Override public void actionPerformed(ActionEvent e) { showPage("LYRICS".equals(currentPage) ? "NOW" : "LYRICS"); }
+        });
         am.put("volUp", new AbstractAction() {
             @Override public void actionPerformed(ActionEvent e) { applyVolume(currentUiVolume() + 5); }
         });
@@ -248,12 +263,14 @@ public class SpotLiteGuiApp extends JFrame implements SpotifyEngine.EngineListen
         cards.show(pages, id);
         for (int i = 0; i < navItems.size(); i++) navItems.get(i).setSelected(navIds.get(i).equals(id));
         if (barQueue != null) barQueue.setActive("QUEUE".equals(id));
+        if (barLyrics != null) barLyrics.setActive("LYRICS".equals(id));
         ambient.setStrength("NOW".equals(id) ? 1f : 0.45f);
         switch (id) {
             case "LIBRARY" -> { if (playlistModel.isEmpty() && engine.getAccessToken() != null) reloadPlaylists(); }
             case "WRAPPED" -> refreshWrapped();
             case "DEVICES" -> refreshDevices();
             case "QUEUE" -> refreshQueue(true);
+            case "LYRICS" -> loadLyricsForCurrent();
             default -> { }
         }
     }
@@ -324,6 +341,7 @@ public class SpotLiteGuiApp extends JFrame implements SpotifyEngine.EngineListen
 
         addNav(side, Icons.Type.NOW_PLAYING, "In ascolto", "NOW");
         addNav(side, Icons.Type.QUEUE, "Coda", "QUEUE");
+        addNav(side, Icons.Type.LYRICS, "Testo", "LYRICS");
         addNav(side, Icons.Type.LIBRARY, "Libreria", "LIBRARY");
         addNav(side, Icons.Type.SEARCH, "Cerca", "SEARCH");
         addNav(side, Icons.Type.WRAPPED, "Wrapped", "WRAPPED");
@@ -491,7 +509,10 @@ public class SpotLiteGuiApp extends JFrame implements SpotifyEngine.EngineListen
         // Destra: coda, dispositivi e volume (riga superiore) + dispositivo attivo (riga inferiore).
         // Larghezze fisse: il cursore del volume resta sempre visibile anche con nomi di dispositivo lunghi.
         JPanel right = Ui.transparent(new GridBagLayout());
-        right.setPreferredSize(new Dimension(320, 64));
+        right.setPreferredSize(new Dimension(360, 64));
+        barLyrics = new Ui.IconButton(Icons.Type.LYRICS, 34, 18, "Testo del brano (Ctrl+L)");
+        barLyrics.setShowDot(false);
+        barLyrics.addActionListener(e -> showPage("LYRICS".equals(currentPage) ? "NOW" : "LYRICS"));
         barQueue = new Ui.IconButton(Icons.Type.QUEUE, 34, 18, "Coda di riproduzione");
         barQueue.setShowDot(false);
         barQueue.addActionListener(e -> showPage("QUEUE".equals(currentPage) ? "NOW" : "QUEUE"));
@@ -527,6 +548,7 @@ public class SpotLiteGuiApp extends JFrame implements SpotifyEngine.EngineListen
         barDeviceLabel.setHorizontalAlignment(SwingConstants.RIGHT);
 
         JPanel volumeRow = Ui.transparent(new FlowLayout(FlowLayout.RIGHT, 4, 0));
+        volumeRow.add(barLyrics);
         volumeRow.add(barQueue);
         volumeRow.add(barDevices);
         volumeRow.add(barVolumeIcon);
@@ -726,6 +748,91 @@ public class SpotLiteGuiApp extends JFrame implements SpotifyEngine.EngineListen
             }
         });
         return page;
+    }
+
+    // =====================================================================================
+    // Pagina: Testo
+    // =====================================================================================
+
+    private JComponent buildLyricsPage() {
+        JPanel page = Ui.transparent(new BorderLayout(0, 18));
+        page.setBorder(new EmptyBorder(28, 44, 20, 44));
+
+        JPanel head = Ui.transparent(new GridLayout(3, 1, 0, 4));
+        head.add(Ui.label("Testo", Theme.H1, Theme.TEXT));
+        lyricsTrack = Ui.shrinkable(Ui.label("Nessun brano in riproduzione", Theme.BODY_BOLD, Theme.TEXT_2));
+        head.add(lyricsTrack);
+        lyricsStatus = Ui.shrinkable(Ui.label("", Theme.SMALL, Theme.TEXT_3));
+        head.add(lyricsStatus);
+
+        lyricsView = new LyricsView();
+        lyricsView.setOnSeek(ms -> {
+            lyricsView.setPosition(ms);
+            run(() -> engine.seek(ms));
+        });
+        lyricsView.showMessage("Avvia un brano per vedere il testo");
+
+        page.add(head, BorderLayout.NORTH);
+        page.add(lyricsView, BorderLayout.CENTER);
+        return page;
+    }
+
+    /** Carica il testo del brano corrente (dalla cache se possibile); non fa nulla se è già mostrato. */
+    private void loadLyricsForCurrent() {
+        if (lyricsView == null) return;
+        TrackInfo t = engine.getCurrentTrack();
+        String uri = t.getUri();
+        if (uri == null || uri.isBlank() || t.getTitle() == null || t.getTitle().isBlank()) {
+            lyricsShownKey = null;
+            lyricsTrack.setText("Nessun brano in riproduzione");
+            lyricsStatus.setText("");
+            lyricsView.showMessage("Avvia un brano per vedere il testo");
+            return;
+        }
+        String key = LyricsService.key(t.getTitle(), t.getArtist());
+        if (key.equals(lyricsShownKey)) return;
+        lyricsShownKey = key;
+        lyricsTrack.setText(t.getTitle() + " · " + t.getArtist());
+        if (uri.startsWith("spotify:episode:")) {
+            lyricsStatus.setText("");
+            lyricsView.showMessage("Il testo non è disponibile per gli episodi dei podcast");
+            return;
+        }
+        int gen = ++lyricsGeneration;
+        Lyrics cached = lyricsService.cached(t.getTitle(), t.getArtist());
+        if (cached != null) {
+            showLyrics(cached);
+            return;
+        }
+        lyricsStatus.setText("Ricerca del testo…");
+        lyricsView.showMessage("Caricamento del testo…");
+        lyricsService.fetch(t.getTitle(), t.getArtist(), t.getAlbum(), t.getDurationMs())
+                .thenAccept(l -> SwingUtilities.invokeLater(() -> {
+                    if (gen != lyricsGeneration) return;
+                    if (l == Lyrics.NONE && lyricsService.cached(t.getTitle(), t.getArtist()) == null) {
+                        lyricsShownKey = null; // errore di rete: si riprova alla prossima apertura
+                        lyricsStatus.setText("");
+                        lyricsView.showMessage("Impossibile scaricare il testo: controlla la connessione");
+                        return;
+                    }
+                    showLyrics(l);
+                }));
+    }
+
+    private void showLyrics(Lyrics l) {
+        if (l.instrumental() && !l.isSynced() && (l.plain() == null || l.plain().isBlank())) {
+            lyricsStatus.setText("");
+            lyricsView.showMessage("♪  Brano strumentale  ♪");
+        } else if (l.isEmpty()) {
+            lyricsStatus.setText("");
+            lyricsView.showMessage("Testo non disponibile per questo brano");
+        } else {
+            lyricsView.setLyrics(l);
+            lyricsView.setPosition(engine.getInterpolatedPositionMs());
+            lyricsStatus.setText(l.isSynced()
+                    ? "Sincronizzato · fai clic su una riga per andare a quel punto · testo da LRCLIB"
+                    : "Testo non sincronizzato · testo da LRCLIB");
+        }
     }
 
     // =====================================================================================
@@ -1958,6 +2065,7 @@ public class SpotLiteGuiApp extends JFrame implements SpotifyEngine.EngineListen
         }
         barDuration.setText(Theme.formatDuration(dur / 1000));
         updateWrappedPill(track, pos);
+        if ("LYRICS".equals(currentPage)) lyricsView.setPosition(pos);
     }
 
     private void tickMonitor() {
@@ -2049,6 +2157,7 @@ public class SpotLiteGuiApp extends JFrame implements SpotifyEngine.EngineListen
             if (searchTable != null) searchTable.repaint();
             if (queueTable != null) queueTable.repaint();
             if ("QUEUE".equals(currentPage)) scheduleQueueRefresh(900);
+            if ("LYRICS".equals(currentPage)) loadLyricsForCurrent();
         }
 
         // Dispositivo

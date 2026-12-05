@@ -53,6 +53,7 @@ import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
+import androidx.core.widget.NestedScrollView;
 import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
 
@@ -167,6 +168,19 @@ public class MainActivity extends AppCompatActivity implements SpotLitePlayerSer
     private ImageButton btnQueue;
     private BottomSheetDialog queueSheet;
     private TrackAdapter queueAdapter;
+
+    // Testo del brano (scaricato solo con il pannello aperto)
+    private ImageButton btnLyrics;
+    private BottomSheetDialog lyricsSheet;
+    private NestedScrollView lyricsScroll;
+    private LinearLayout lyricsContainer;
+    private TextView tvLyricsTrack, tvLyricsMessage, tvLyricsSource;
+    private LyricsRepository lyricsRepo;
+    private Lyrics shownLyrics = Lyrics.NONE;
+    private String lyricsKey = null;
+    private int lyricsGen = 0;
+    private int lyricsActive = -1;
+    private long lyricsUserScrollUntil = 0;
     private TextView tvQueueSource, tvQueueEmpty, tvQueueNextLabel;
     private FrameLayout queueCurrentContainer;
     /** true se il pannello mostra la coda letta da Spotify Connect (e non quella interna dell'app). */
@@ -351,6 +365,7 @@ public class MainActivity extends AppCompatActivity implements SpotLitePlayerSer
         tvPlayingFrom = viewNowPlaying.findViewById(R.id.tvPlayingFrom);
         btnSelectDevice = viewNowPlaying.findViewById(R.id.btnSelectDevice);
         btnQueue = viewNowPlaying.findViewById(R.id.btnQueue);
+        btnLyrics = viewNowPlaying.findViewById(R.id.btnLyrics);
         ivAlbumArt = viewNowPlaying.findViewById(R.id.ivAlbumArt);
         tvTrackTitle = viewNowPlaying.findViewById(R.id.tvTrackTitle);
         tvTrackArtist = viewNowPlaying.findViewById(R.id.tvTrackArtist);
@@ -760,6 +775,7 @@ public class MainActivity extends AppCompatActivity implements SpotLitePlayerSer
     // =====================================================================================
 
     private void onTick() {
+        if (lyricsSheet != null && lyricsSheet.isShowing() && shownLyrics.isSynced()) updateLyricsLine(currentPositionMs());
         if (mode == Mode.LOCAL && playerService != null && playerService.isLocalPrepared()) {
             int dur = playerService.getLocalDuration();
             if (dur > 0) durationMs = dur;
@@ -1150,6 +1166,7 @@ public class MainActivity extends AppCompatActivity implements SpotLitePlayerSer
 
         btnSelectDevice.setOnClickListener(v -> showDeviceSelectionDialog());
         btnQueue.setOnClickListener(v -> showQueueSheet());
+        btnLyrics.setOnClickListener(v -> showLyricsSheet());
         renderModes();
     }
 
@@ -1168,6 +1185,7 @@ public class MainActivity extends AppCompatActivity implements SpotLitePlayerSer
         if (searchAdapter != null) searchAdapter.setCurrentUri(currentUri);
         if (playlistTracksAdapter != null) playlistTracksAdapter.setCurrentUri(currentUri);
         if (queueSheet != null && queueSheet.isShowing()) renderQueueSheet();
+        if (lyricsSheet != null && lyricsSheet.isShowing()) loadLyricsForCurrent();
     }
 
     private void renderTrackInfo() {
@@ -1804,6 +1822,160 @@ public class MainActivity extends AppCompatActivity implements SpotLitePlayerSer
                 : "Qualità " + qualityLabel(q);
         if (mode == Mode.LOCAL && !localQualityLabel.isBlank()) text += "\nBrano attuale: " + localQualityLabel;
         tvQualityInfo.setText(text);
+    }
+
+    // =====================================================================================
+    // Testo del brano
+    // =====================================================================================
+
+    private void showLyricsSheet() {
+        if (lyricsSheet == null) {
+            lyricsRepo = new LyricsRepository(BuildConfig.VERSION_NAME);
+            lyricsSheet = new BottomSheetDialog(this);
+            View v = LayoutInflater.from(this).inflate(R.layout.sheet_lyrics, null);
+            lyricsSheet.setContentView(v);
+            lyricsScroll = v.findViewById(R.id.lyricsScroll);
+            lyricsContainer = v.findViewById(R.id.lyricsContainer);
+            tvLyricsTrack = v.findViewById(R.id.tvLyricsTrack);
+            tvLyricsMessage = v.findViewById(R.id.tvLyricsMessage);
+            tvLyricsSource = v.findViewById(R.id.tvLyricsSource);
+            v.findViewById(R.id.btnLyricsClose).setOnClickListener(x -> lyricsSheet.dismiss());
+            // Scorrimento manuale: per qualche secondo il testo non segue la riga corrente
+            lyricsScroll.setOnTouchListener((view, ev) -> {
+                lyricsUserScrollUntil = now() + 4000;
+                return false;
+            });
+            lyricsSheet.setOnShowListener(d -> {
+                View sheet = lyricsSheet.findViewById(com.google.android.material.R.id.design_bottom_sheet);
+                if (sheet == null) return;
+                sheet.setBackgroundColor(Color.TRANSPARENT);
+                ViewGroup.LayoutParams lp = sheet.getLayoutParams();
+                lp.height = (int) (getResources().getDisplayMetrics().heightPixels * 0.85f);
+                sheet.setLayoutParams(lp);
+                BottomSheetBehavior<View> behavior = BottomSheetBehavior.from(sheet);
+                behavior.setSkipCollapsed(true);
+                behavior.setState(BottomSheetBehavior.STATE_EXPANDED);
+                // Il trascinamento verso il basso chiude il pannello solo con il testo in cima
+                behavior.setDraggable(true);
+            });
+        }
+        loadLyricsForCurrent();
+        lyricsSheet.show();
+    }
+
+    private void loadLyricsForCurrent() {
+        if (lyricsSheet == null) return;
+        AndroidSpotifyClient.SpotifyTrack t = currentTrack;
+        if (t == null || t.name() == null || t.name().isEmpty()) {
+            lyricsKey = null;
+            tvLyricsTrack.setText("Nessun brano in riproduzione");
+            showLyricsMessage("Avvia un brano per vedere il testo", "");
+            return;
+        }
+        String key = LyricsRepository.key(t.name(), t.artist());
+        if (key.equals(lyricsKey)) return;
+        lyricsKey = key;
+        tvLyricsTrack.setText(t.name() + " · " + t.artist());
+        if (t.uri() != null && t.uri().startsWith("spotify:episode:")) {
+            showLyricsMessage("Il testo non è disponibile per gli episodi dei podcast", "");
+            return;
+        }
+        int gen = ++lyricsGen;
+        Lyrics cached = lyricsRepo.cached(t.name(), t.artist());
+        if (cached != null) {
+            renderLyrics(cached);
+            return;
+        }
+        showLyricsMessage("Caricamento del testo…", "");
+        lyricsRepo.fetch(t.name(), t.artist(), t.album(), t.durationMs(), (lyrics, networkError) -> {
+            if (gen != lyricsGen || isFinishing()) return;
+            if (networkError) {
+                lyricsKey = null; // si riprova alla prossima apertura
+                showLyricsMessage("Impossibile scaricare il testo: controlla la connessione", "");
+                return;
+            }
+            renderLyrics(lyrics);
+        });
+    }
+
+    private void showLyricsMessage(String msg, String source) {
+        shownLyrics = Lyrics.NONE;
+        lyricsActive = -1;
+        lyricsContainer.removeAllViews();
+        tvLyricsMessage.setText(msg);
+        tvLyricsMessage.setVisibility(View.VISIBLE);
+        tvLyricsSource.setText(source);
+    }
+
+    private void renderLyrics(Lyrics l) {
+        if (l.isEmpty()) {
+            showLyricsMessage("Testo non disponibile per questo brano", "");
+            return;
+        }
+        if (l.instrumental() && !l.isSynced() && l.plain().isEmpty()) {
+            showLyricsMessage("♪  Brano strumentale  ♪", "");
+            return;
+        }
+        shownLyrics = l;
+        lyricsActive = -1;
+        lyricsUserScrollUntil = 0;
+        tvLyricsMessage.setVisibility(View.GONE);
+        lyricsContainer.removeAllViews();
+        boolean synced = l.isSynced();
+        List<String> lines = l.displayLines();
+        int colorIdle = ContextCompat.getColor(this, synced ? R.color.sl_text_tertiary : R.color.sl_text);
+        for (int i = 0; i < lines.size(); i++) {
+            String text = lines.get(i);
+            TextView tv = new TextView(this);
+            tv.setText(text.isEmpty() ? (synced ? "♪" : " ") : text);
+            tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, synced ? 24 : 20);
+            tv.setTypeface(tv.getTypeface(), android.graphics.Typeface.BOLD);
+            tv.setTextColor(colorIdle);
+            tv.setPadding(0, dp(synced ? 10 : 4), 0, dp(synced ? 10 : 4));
+            if (synced) {
+                final long time = l.lines().get(i).timeMs();
+                tv.setBackgroundResource(android.R.color.transparent);
+                tv.setOnClickListener(v -> {
+                    lyricsUserScrollUntil = 0;
+                    performUserSeek(time);
+                    updateLyricsLine(time);
+                });
+            }
+            lyricsContainer.addView(tv);
+        }
+        lyricsScroll.scrollTo(0, 0);
+        tvLyricsSource.setText(synced ? "Tocca una riga per andare a quel punto · testo da LRCLIB" : "Testo non sincronizzato · testo da LRCLIB");
+        if (synced) lyricsScroll.post(() -> updateLyricsLine(currentPositionMs()));
+    }
+
+    /** Evidenzia la riga corrente: lavoro solo quando cambia riga (ricerca binaria a ogni tick). */
+    private void updateLyricsLine(long posMs) {
+        int idx = shownLyrics.indexAt(posMs);
+        if (idx == lyricsActive) {
+            if (lyricsUserScrollUntil != 0 && now() >= lyricsUserScrollUntil) {
+                lyricsUserScrollUntil = 0;
+                scrollLyricsTo(idx);
+            }
+            return;
+        }
+        int past = ContextCompat.getColor(this, R.color.sl_text_secondary);
+        int future = ContextCompat.getColor(this, R.color.sl_text_tertiary);
+        int now = ContextCompat.getColor(this, R.color.sl_text);
+        int count = lyricsContainer.getChildCount();
+        int from = Math.max(0, Math.min(idx, lyricsActive)), to = Math.min(count - 1, Math.max(idx, lyricsActive));
+        if (lyricsActive < 0 || idx < 0) { from = 0; to = count - 1; }
+        for (int i = from; i <= to; i++) {
+            ((TextView) lyricsContainer.getChildAt(i)).setTextColor(i == idx ? now : i < idx ? past : future);
+        }
+        lyricsActive = idx;
+        if (now() >= lyricsUserScrollUntil) scrollLyricsTo(idx);
+    }
+
+    private void scrollLyricsTo(int idx) {
+        if (idx < 0 || idx >= lyricsContainer.getChildCount()) return;
+        View line = lyricsContainer.getChildAt(idx);
+        int target = Math.max(0, line.getTop() - (int) (lyricsScroll.getHeight() * 0.32f));
+        lyricsScroll.smoothScrollTo(0, target);
     }
 
     // =====================================================================================

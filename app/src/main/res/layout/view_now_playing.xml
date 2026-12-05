@@ -47,6 +47,16 @@
             </LinearLayout>
 
             <ImageButton
+                android:id="@+id/btnLyrics"
+                android:layout_width="44dp"
+                android:layout_height="44dp"
+                android:layout_marginStart="8dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="Testo del brano"
+                android:src="@drawable/ic_lyrics"
+                app:tint="@color/sl_text" />
+
+            <ImageButton
                 android:id="@+id/btnQueue"
                 android:layout_width="44dp"
                 android:layout_height="44dp"

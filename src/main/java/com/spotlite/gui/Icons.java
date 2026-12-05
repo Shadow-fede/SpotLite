@@ -14,7 +14,7 @@ public final class Icons {
     public enum Type {
         PLAY, PAUSE, NEXT, PREV, SHUFFLE, REPEAT, REPEAT_ONE, VOLUME, VOLUME_MUTE, DEVICES, NOW_PLAYING, LIBRARY,
         SEARCH, WRAPPED, SETTINGS, REFRESH, CLOSE, MUSIC, HEART, USER, LOGOUT, EXTERNAL, COMPUTER, PHONE, SPEAKER,
-        CPU, MEMORY, LOG, CHECK, CHEVRON_LEFT, CHEVRON_RIGHT, LOGO, QUEUE
+        CPU, MEMORY, LOG, CHECK, CHEVRON_LEFT, CHEVRON_RIGHT, LOGO, QUEUE, LYRICS
     }
 
     public static Icon of(Type type, int size, Color color) {
@@ -254,6 +254,14 @@ public final class Icons {
                 Path2D p = new Path2D.Double();
                 p.moveTo(14.5, 13.5); p.lineTo(20.5, 17); p.lineTo(14.5, 20.5); p.closePath();
                 g.setStroke(stroke(1.2f)); g.fill(p); g.draw(p);
+            }
+            case LYRICS -> {
+                // Microfono
+                g.setStroke(stroke(1.8f));
+                g.draw(new RoundRectangle2D.Double(9, 2.8, 6, 11.2, 6, 6));
+                g.draw(new java.awt.geom.Arc2D.Double(5.5, 5.5, 13, 12, 180, 180, java.awt.geom.Arc2D.OPEN));
+                g.draw(new Line2D.Double(12, 17.5, 12, 21));
+                g.draw(new Line2D.Double(8.8, 21, 15.2, 21));
             }
             case LOG -> {
                 g.setStroke(stroke(1.8f));
