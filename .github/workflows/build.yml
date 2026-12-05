@@ -31,18 +31,25 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Java ${{ env.JAVA_VERSION }}
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: ${{ env.JAVA_VERSION }}
 
+      # Niente android-actions/setup-android: installa un cmdline-tools del 2023 che non
+      # riconosce i pacchetti dell'API 37. Il runner ubuntu ha gia' un SDK con
+      # cmdline-tools aggiornato: basta aggiungere piattaforma e build-tools.
       - name: Android SDK (API 37)
-        uses: android-actions/setup-android@v3
-        with:
-          packages: 'platform-tools platforms;android-37 build-tools;34.0.0 build-tools;36.0.0'
+        run: |
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          echo "ANDROID_HOME=$ANDROID_HOME"
+          "$SDKMANAGER" --version
+          yes | "$SDKMANAGER" --licenses > /dev/null || true
+          "$SDKMANAGER" --install "platform-tools" "platforms;android-37" "build-tools;34.0.0" "build-tools;36.0.0"
+          echo "sdk.dir=$ANDROID_HOME" > local.properties
 
       - name: Gradle
         uses: gradle/actions/setup-gradle@v4
@@ -87,19 +94,26 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Java ${{ env.JAVA_VERSION }}
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: ${{ env.JAVA_VERSION }}
 
       # Il modulo :app viene configurato anche per i task desktop: serve un SDK Android valido
-      - name: Android SDK
-        uses: android-actions/setup-android@v3
-        with:
-          packages: 'platform-tools platforms;android-37'
+      # Niente android-actions/setup-android: installa un cmdline-tools del 2023 che non
+      # riconosce i pacchetti dell'API 37. Il runner ubuntu ha gia' un SDK con
+      # cmdline-tools aggiornato: basta aggiungere piattaforma e build-tools.
+      - name: Android SDK (API 37)
+        run: |
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          echo "ANDROID_HOME=$ANDROID_HOME"
+          "$SDKMANAGER" --version
+          yes | "$SDKMANAGER" --licenses > /dev/null || true
+          "$SDKMANAGER" --install "platform-tools" "platforms;android-37" "build-tools;34.0.0" "build-tools;36.0.0"
+          echo "sdk.dir=$ANDROID_HOME" > local.properties
 
       - name: Gradle
         uses: gradle/actions/setup-gradle@v4
