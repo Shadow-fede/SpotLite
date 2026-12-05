@@ -6,6 +6,7 @@ oauth_token.json
 
 # Build outputs
 /build/
+**/build/
 /target/
 /out/
 *.class

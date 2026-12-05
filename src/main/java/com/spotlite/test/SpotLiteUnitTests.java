@@ -168,8 +168,48 @@ public class SpotLiteUnitTests {
             System.err.println("[FAIL] Test 10: Directory log non valida");
         }
 
+        // Test 11: Conteggio brani playlist con lo schema Web API 2026 ("items.total") e legacy ("tracks.total")
+        total++;
+        int newSchema = com.spotlite.api.SpotifyApiClient.playlistTrackCount(
+                JsonHelper.parseObject("{\"id\":\"a\",\"items\":{\"href\":\"x\",\"total\":42}}"));
+        int legacySchema = com.spotlite.api.SpotifyApiClient.playlistTrackCount(
+                JsonHelper.parseObject("{\"id\":\"b\",\"tracks\":{\"href\":\"x\",\"total\":17}}"));
+        boolean likedId = com.spotlite.api.SpotifyApiClient.isLikedTracks(com.spotlite.api.SpotifyApiClient.LIKED_TRACKS_ID)
+                && com.spotlite.api.SpotifyApiClient.isLikedTracks("spotify:user:abc:collection")
+                && !com.spotlite.api.SpotifyApiClient.isLikedTracks("37i9dQZF1DXcBWIGoYBM5M");
+        if (newSchema == 42 && legacySchema == 17 && likedId) {
+            System.out.println("[PASS] Test 11: Conteggio brani playlist (items.total / tracks.total) e id Brani preferiti");
+            passed++;
+        } else {
+            System.err.println("[FAIL] Test 11: conteggio " + newSchema + "/" + legacySchema + ", liked=" + likedId);
+        }
+
+        // Test 12: Parser LRC dei testi sincronizzati e ricerca binaria della riga corrente
+        total++;
+        List<com.spotlite.lyrics.Lyrics.Line> lrc = com.spotlite.lyrics.Lyrics.parseLrc(
+                "[ar:Artista]\n[00:12.30]Prima riga\n[00:15.5]Seconda\n[01:02.345][00:20.00]Ritornello\n[01:10.00]\nriga senza tempo");
+        com.spotlite.lyrics.Lyrics ly = new com.spotlite.lyrics.Lyrics(lrc, "", false, "test");
+        boolean lrcOk = lrc.size() == 5
+                && lrc.get(0).timeMs() == 12_300 && lrc.get(0).text().equals("Prima riga")
+                && lrc.get(1).timeMs() == 15_500
+                && lrc.get(2).timeMs() == 20_000 && lrc.get(2).text().equals("Ritornello")
+                && lrc.get(3).timeMs() == 62_345
+                && ly.indexAt(5_000) == -1 && ly.indexAt(12_300) == 0 && ly.indexAt(19_999) == 1
+                && ly.indexAt(61_000) == 2 && ly.indexAt(300_000) == 4
+                && com.spotlite.lyrics.Lyrics.cleanTitle("Yesterday - Remastered 2009").equals("Yesterday")
+                && com.spotlite.lyrics.Lyrics.cleanTitle("Song (feat. Someone)").equals("Song")
+                && com.spotlite.lyrics.Lyrics.primaryArtist("A, B & C").equals("A");
+        if (lrcOk) {
+            System.out.println("[PASS] Test 12: Parser LRC, riga corrente e pulizia del titolo per la ricerca del testo");
+            passed++;
+        } else {
+            System.err.println("[FAIL] Test 12: parser LRC → " + lrc);
+        }
+
         System.out.println("====================================================");
         System.out.printf("  Esito Test: %d/%d superati con successo!%n", passed, total);
         System.out.println("====================================================");
+        // Codice di uscita != 0 se qualcosa fallisce, così la CI non risulta verde per errore
+        System.exit(passed == total ? 0 : 1);
     }
 }

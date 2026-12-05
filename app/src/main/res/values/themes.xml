@@ -1,24 +1,150 @@
+<?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Spotify Dark Theme for SpotLite -->
-    <style name="Theme.SpotLite" parent="Theme.MaterialComponents.DayNight.NoActionBar">
-        <item name="colorPrimary">@color/spotify_green</item>
-        <item name="colorPrimaryVariant">@color/spotify_green_light</item>
-        <item name="colorOnPrimary">@color/text_white</item>
-        <item name="colorSecondary">@color/spotify_green</item>
-        <item name="colorSecondaryVariant">@color/spotify_green_light</item>
-        <item name="colorOnSecondary">@color/text_white</item>
-        <item name="android:colorBackground">@color/spotify_dark</item>
-        <item name="colorSurface">@color/spotify_card</item>
-        <item name="colorOnSurface">@color/text_white</item>
-        <item name="android:statusBarColor">@color/spotify_dark</item>
-        <item name="android:navigationBarColor">@color/spotify_dark</item>
-        <item name="android:windowBackground">@color/spotify_dark</item>
-        <item name="android:textColorPrimary">@color/text_white</item>
-        <item name="android:textColorSecondary">@color/text_gray</item>
+
+    <style name="Theme.SpotLite" parent="Theme.Material3.Dark.NoActionBar">
+        <item name="colorPrimary">@color/sl_accent</item>
+        <item name="colorOnPrimary">@color/sl_on_accent</item>
+        <item name="colorPrimaryContainer">@color/sl_accent_dark</item>
+        <item name="colorOnPrimaryContainer">@color/sl_accent</item>
+        <item name="colorSecondary">@color/sl_accent</item>
+        <item name="colorOnSecondary">@color/sl_on_accent</item>
+        <item name="colorSecondaryContainer">@color/sl_accent_dim</item>
+        <item name="colorOnSecondaryContainer">@color/sl_text</item>
+        <item name="colorSurface">@color/sl_surface</item>
+        <item name="colorOnSurface">@color/sl_text</item>
+        <item name="colorSurfaceVariant">@color/sl_surface_high</item>
+        <item name="colorOnSurfaceVariant">@color/sl_text_secondary</item>
+        <item name="colorSurfaceContainer">@color/sl_surface</item>
+        <item name="colorSurfaceContainerHigh">@color/sl_surface_high</item>
+        <item name="colorSurfaceContainerHighest">@color/sl_surface_highest</item>
+        <item name="colorOutline">@color/sl_outline</item>
+        <item name="colorOutlineVariant">@color/sl_outline</item>
+        <item name="colorError">@color/sl_error</item>
+        <item name="android:colorBackground">@color/sl_background</item>
+        <item name="android:windowBackground">@color/sl_background</item>
+        <item name="android:statusBarColor">@color/transparent</item>
+        <item name="android:navigationBarColor">@color/sl_surface</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:textColorPrimary">@color/sl_text</item>
+        <item name="android:textColorSecondary">@color/sl_text_secondary</item>
+        <item name="materialAlertDialogTheme">@style/ThemeOverlay.SpotLite.Dialog</item>
     </style>
 
-    <style name="BottomNavText" parent="TextAppearance.MaterialComponents.Caption">
-        <item name="android:textSize">10.5sp</item>
+    <style name="ThemeOverlay.SpotLite.Dialog" parent="ThemeOverlay.Material3.MaterialAlertDialog">
+        <item name="colorSurface">@color/sl_surface_high</item>
+        <item name="colorPrimary">@color/sl_accent</item>
+    </style>
+
+    <!-- Tipografia -->
+    <style name="SL.Text.Display" parent="TextAppearance.Material3.HeadlineMedium">
+        <item name="android:textColor">@color/sl_text</item>
+        <item name="android:fontFamily">sans-serif-black</item>
+        <item name="android:textSize">28sp</item>
+        <item name="android:letterSpacing">-0.02</item>
+    </style>
+
+    <style name="SL.Text.Title" parent="TextAppearance.Material3.TitleLarge">
+        <item name="android:textColor">@color/sl_text</item>
         <item name="android:fontFamily">sans-serif-medium</item>
+        <item name="android:textStyle">bold</item>
+        <item name="android:textSize">20sp</item>
+    </style>
+
+    <style name="SL.Text.Item" parent="TextAppearance.Material3.BodyLarge">
+        <item name="android:textColor">@color/sl_text</item>
+        <item name="android:fontFamily">sans-serif-medium</item>
+        <item name="android:textSize">15sp</item>
+    </style>
+
+    <style name="SL.Text.Body" parent="TextAppearance.Material3.BodyMedium">
+        <item name="android:textColor">@color/sl_text_secondary</item>
+        <item name="android:textSize">13sp</item>
+    </style>
+
+    <style name="SL.Text.Overline" parent="TextAppearance.Material3.LabelSmall">
+        <item name="android:textColor">@color/sl_text_secondary</item>
+        <item name="android:fontFamily">sans-serif-medium</item>
+        <item name="android:textSize">11sp</item>
+        <item name="android:letterSpacing">0.12</item>
+        <item name="android:textAllCaps">true</item>
+    </style>
+
+    <style name="SL.Text.Stat" parent="TextAppearance.Material3.HeadlineSmall">
+        <item name="android:textColor">@color/sl_text</item>
+        <item name="android:fontFamily">sans-serif-black</item>
+        <item name="android:textSize">26sp</item>
+    </style>
+
+    <style name="SL.NavLabel" parent="TextAppearance.Material3.LabelSmall">
+        <item name="android:textSize">11sp</item>
+        <item name="android:fontFamily">sans-serif-medium</item>
+    </style>
+
+    <!-- Card standard -->
+    <style name="SL.Card" parent="Widget.Material3.CardView.Filled">
+        <item name="cardBackgroundColor">@color/sl_surface</item>
+        <item name="cardCornerRadius">20dp</item>
+        <item name="cardElevation">0dp</item>
+        <item name="strokeWidth">0dp</item>
+    </style>
+
+    <!-- Pulsanti -->
+    <style name="SL.Button.Primary" parent="Widget.Material3.Button">
+        <item name="backgroundTint">@color/sl_accent</item>
+        <item name="android:textColor">@color/sl_on_accent</item>
+        <item name="android:textStyle">bold</item>
+        <item name="android:minHeight">52dp</item>
+        <item name="iconTint">@color/sl_on_accent</item>
+    </style>
+
+    <style name="SL.Button.Tonal" parent="Widget.Material3.Button.TonalButton">
+        <item name="backgroundTint">@color/sl_surface_highest</item>
+        <item name="android:textColor">@color/sl_text</item>
+        <item name="android:minHeight">48dp</item>
+        <item name="iconTint">@color/sl_text</item>
+    </style>
+
+    <style name="SL.Button.Outlined" parent="Widget.Material3.Button.OutlinedButton">
+        <item name="android:textColor">@color/sl_text</item>
+        <item name="strokeColor">@color/sl_outline</item>
+        <item name="android:minHeight">48dp</item>
+        <item name="iconTint">@color/sl_text</item>
+    </style>
+
+    <!-- Pulsanti a scelta singola (es. qualita' audio) -->
+    <style name="SL.Button.Toggle" parent="Widget.Material3.Button.OutlinedButton">
+        <item name="android:minHeight">44dp</item>
+        <item name="android:paddingStart">4dp</item>
+        <item name="android:paddingEnd">4dp</item>
+        <item name="android:textSize">13sp</item>
+        <item name="android:insetTop">0dp</item>
+        <item name="android:insetBottom">0dp</item>
+        <item name="backgroundTint">@color/selector_toggle_bg</item>
+        <item name="android:textColor">@color/selector_toggle_text</item>
+        <item name="strokeColor">@color/selector_toggle_stroke</item>
+    </style>
+
+    <style name="SL.Shape.Cover.Small" parent="">
+        <item name="cornerFamily">rounded</item>
+        <item name="cornerSize">8dp</item>
+    </style>
+
+    <style name="SL.Shape.Cover" parent="">
+        <item name="cornerFamily">rounded</item>
+        <item name="cornerSize">12dp</item>
+    </style>
+
+    <style name="SL.Shape.Circle" parent="">
+        <item name="cornerFamily">rounded</item>
+        <item name="cornerSize">50%</item>
+    </style>
+
+    <style name="SL.NavIndicator" parent="Widget.Material3.BottomNavigationView.ActiveIndicator">
+        <item name="android:color">@color/sl_accent_dim</item>
+    </style>
+
+    <style name="SL.IconButton" parent="Widget.Material3.Button.IconButton">
+        <item name="iconTint">@color/sl_text</item>
+        <item name="iconSize">26dp</item>
     </style>
 </resources>

@@ -3,90 +3,96 @@
     xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:orientation="vertical"
-    android:padding="16dp">
+    android:orientation="vertical">
 
     <TextView
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:text="Cerca su Spotify"
-        android:textColor="@color/text_white"
-        android:textSize="22sp"
-        android:textStyle="bold" />
+        android:layout_marginStart="20dp"
+        android:layout_marginTop="16dp"
+        android:text="Cerca"
+        android:textAppearance="@style/SL.Text.Display" />
 
-    <!-- Search Input Box -->
     <LinearLayout
         android:layout_width="match_parent"
-        android:layout_height="48dp"
-        android:orientation="horizontal"
-        android:gravity="center_vertical"
+        android:layout_height="52dp"
+        android:layout_marginHorizontal="16dp"
         android:layout_marginTop="16dp"
-        android:background="@drawable/bg_card_elevated"
-        android:paddingHorizontal="12dp">
+        android:background="@drawable/bg_search_field"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingStart="16dp"
+        android:paddingEnd="6dp">
 
         <ImageView
-            android:layout_width="20dp"
-            android:layout_height="20dp"
+            android:layout_width="22dp"
+            android:layout_height="22dp"
             android:src="@drawable/ic_search"
-            app:tint="@color/text_gray" />
+            app:tint="@color/sl_text_secondary" />
 
         <EditText
             android:id="@+id/etSearchQuery"
             android:layout_width="0dp"
             android:layout_height="match_parent"
+            android:layout_marginStart="12dp"
             android:layout_weight="1"
-            android:layout_marginStart="8dp"
             android:background="@null"
-            android:hint="Cosa vuoi ascoltare? (Artisti, brani)"
-            android:textColor="@color/text_white"
-            android:textColorHint="@color/text_gray"
-            android:textSize="14sp"
+            android:hint="Brani, artisti, album…"
+            android:imeOptions="actionSearch"
+            android:importantForAutofill="no"
+            android:inputType="text"
             android:singleLine="true"
-            android:imeOptions="actionSearch" />
+            android:textColor="@color/sl_text"
+            android:textColorHint="@color/sl_text_tertiary"
+            android:textSize="15sp" />
 
         <ImageButton
             android:id="@+id/btnClearSearch"
-            android:layout_width="28dp"
-            android:layout_height="28dp"
+            android:layout_width="40dp"
+            android:layout_height="40dp"
             android:background="?attr/selectableItemBackgroundBorderless"
-            android:src="@android:drawable/ic_menu_close_clear_cancel"
-            app:tint="@color/text_gray"
-            android:visibility="gone" />
+            android:contentDescription="@string/cd_clear"
+            android:padding="10dp"
+            android:scaleType="fitCenter"
+            android:src="@drawable/ic_close"
+            android:visibility="gone"
+            app:tint="@color/sl_text_secondary" />
     </LinearLayout>
 
-    <TextView
-        android:id="@+id/tvSearchInfo"
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
+    <FrameLayout
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
         android:layout_marginTop="8dp"
-        android:text="Filtro API 2026: risultati vincolati a max 10 elementi (prevenzione HTTP 400)"
-        android:textColor="@color/text_gray"
-        android:textSize="11sp" />
+        android:layout_weight="1">
 
-    <ProgressBar
-        android:id="@+id/pbSearch"
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:layout_gravity="center_horizontal"
-        android:layout_marginTop="24dp"
-        android:indeterminateTint="@color/spotify_green"
-        android:visibility="gone" />
+        <androidx.recyclerview.widget.RecyclerView
+            android:id="@+id/rvSearchResults"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:clipToPadding="false"
+            android:paddingHorizontal="8dp"
+            android:paddingBottom="16dp" />
 
-    <TextView
-        android:id="@+id/tvSearchEmpty"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="32dp"
-        android:gravity="center"
-        android:text="Digita il titolo di un brano o artista per avviare la ricerca."
-        android:textColor="@color/text_gray"
-        android:textSize="14sp" />
+        <ProgressBar
+            android:id="@+id/pbSearch"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="center"
+            android:indeterminateTint="@color/sl_accent"
+            android:visibility="gone" />
 
-    <androidx.recyclerview.widget.RecyclerView
-        android:id="@+id/rvSearchResults"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="16dp"
-        android:nestedScrollingEnabled="false" />
-
+        <TextView
+            android:id="@+id/tvSearchEmpty"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_gravity="center"
+            android:drawablePadding="12dp"
+            android:gravity="center"
+            android:paddingHorizontal="40dp"
+            android:text="Trova i tuoi brani preferiti.\nScrivi almeno due caratteri per iniziare."
+            android:textColor="@color/sl_text_secondary"
+            android:textSize="14sp"
+            app:drawableTint="@color/sl_text_tertiary"
+            app:drawableTopCompat="@drawable/ic_search" />
+    </FrameLayout>
 </LinearLayout>

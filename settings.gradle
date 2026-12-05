@@ -20,4 +20,8 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "SpotLite"
-include ':app'
+// Con -PdesktopOnly il modulo Android non viene configurato: il JAR desktop si compila
+// anche su macchine (o job CI) senza Android SDK.
+if (!providers.gradleProperty('desktopOnly').isPresent()) {
+    include ':app'
+}

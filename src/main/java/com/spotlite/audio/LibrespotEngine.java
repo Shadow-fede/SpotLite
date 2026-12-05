@@ -26,6 +26,8 @@ public class LibrespotEngine {
     private final AtomicBoolean isRunning = new AtomicBoolean(false);
     private final AtomicBoolean isAnnounced = new AtomicBoolean(false);
     private int zeroconfPort = 0;
+    /** Qualita' librespot: NORMAL (96 kbps), HIGH (160 kbps), VERY_HIGH (320 kbps). */
+    private volatile String audioQuality = "VERY_HIGH";
     private final List<String> logs = new CopyOnWriteArrayList<>();
     private static final int MAX_LOGS = 120;
 
@@ -77,7 +79,30 @@ public class LibrespotEngine {
             }
         } catch (Exception ignored) {}
 
+        // 4. Motore incluso nel JAR unico di SpotLite (build Gradle "fatJar" / release GitHub):
+        //    viene estratto una sola volta nella cartella dati dell'app.
+        File bundled = extractBundledJar();
+        if (bundled != null) return bundled;
+
         return f1.getAbsoluteFile();
+    }
+
+    private static File extractBundledJar() {
+        try (var in = LibrespotEngine.class.getResourceAsStream("/bundled/librespot-player.jar")) {
+            if (in == null) return null;
+            java.nio.file.Path dir = com.spotlite.config.AppConfig.getAppDir().resolve("engine").resolve("lib");
+            Files.createDirectories(dir);
+            java.nio.file.Path target = dir.resolve("librespot-player.jar");
+            byte[] data = in.readAllBytes();
+            if (!Files.isRegularFile(target) || Files.size(target) != data.length) {
+                java.nio.file.Path tmp = dir.resolve("librespot-player.jar.tmp");
+                Files.write(tmp, data);
+                Files.move(tmp, target, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            }
+            return target.toFile();
+        } catch (Exception e) {
+            return null;
+        }
     }
 
     public boolean isJarAvailable() {
@@ -149,6 +174,24 @@ public class LibrespotEngine {
         start();
     }
 
+    /** Converte il bitrate scelto nelle impostazioni (96/160/320) nella qualita' di librespot-java. */
+    public static String qualityForBitrate(String bitrate) {
+        String b = bitrate == null ? "" : bitrate.trim();
+        return switch (b) {
+            case "96" -> "NORMAL";
+            case "160" -> "HIGH";
+            default -> "VERY_HIGH";
+        };
+    }
+
+    /** Imposta la qualita' audio; restituisce true se e' cambiata (serve un riavvio del motore per applicarla). */
+    public boolean setBitrate(String bitrate) {
+        String q = qualityForBitrate(bitrate);
+        if (q.equals(audioQuality)) return false;
+        audioQuality = q;
+        return true;
+    }
+
     private void ensureConfigFile() {
         try {
             String toml = """
@@ -164,10 +207,10 @@ public class LibrespotEngine {
                     dir = "cache"
 
                     [player]
-                    preferredAudioQuality = "VERY_HIGH"
+                    preferredAudioQuality = "%s"
                     volumeSteps = 64
                     preload = { enabled = true }
-                    """.formatted(deviceName);
+                    """.formatted(deviceName, audioQuality);
 
             Files.writeString(configFile.toPath(), toml, StandardCharsets.UTF_8);
         } catch (IOException e) {

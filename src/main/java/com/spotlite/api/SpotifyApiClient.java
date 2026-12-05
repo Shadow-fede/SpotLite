@@ -53,6 +53,26 @@ public class SpotifyApiClient {
                 .build();
     }
 
+    /** Sceglie l'immagine più piccola con larghezza >= preferredWidth (altrimenti la più grande). */
+    public static String pickImage(JsonHelper.JsonArray images, int preferredWidth) {
+        if (images == null) return "";
+        String best = "", largest = "";
+        int bestW = Integer.MAX_VALUE, largestW = -1;
+        for (Object o : images) {
+            if (!(o instanceof JsonHelper.JsonObject im)) continue;
+            String url = im.getString("url", "");
+            if (url == null || url.isBlank()) continue;
+            int w = im.getInt("width", 0);
+            if (w > largestW) { largestW = w; largest = url; }
+            if (w >= preferredWidth && w < bestW) { bestW = w; best = url; }
+        }
+        return !best.isBlank() ? best : largest;
+    }
+
+    private static String albumImage(JsonHelper.JsonObject albumObj, int preferredWidth) {
+        return albumObj != null ? pickImage(albumObj.getArray("images"), preferredWidth) : "";
+    }
+
     public void setTokenRefreshCallback(Supplier<String> callback) {
         this.tokenRefreshCallback = callback;
     }
@@ -355,6 +375,52 @@ public class SpotifyApiClient {
 
     // --- Playlist dell'Utente (Paginazione & Filtraggio per owner.id) ---
 
+    /** Id fittizio della raccolta "Brani preferiti" mostrata in cima alla libreria. */
+    public static final String LIKED_TRACKS_ID = "__LIKED_TRACKS__";
+    /** Numero massimo di brani caricati per playlist / raccolta (paginazione da 50). */
+    public static final int MAX_PLAYLIST_TRACKS = 1000;
+
+    public static boolean isLikedTracks(String playlistIdOrUri) {
+        return playlistIdOrUri != null
+                && (playlistIdOrUri.equals(LIKED_TRACKS_ID) || playlistIdOrUri.endsWith(":collection")
+                || playlistIdOrUri.contains("collection:tracks"));
+    }
+
+    /** URI di contesto Spotify Connect della raccolta "Brani preferiti" dell'utente. */
+    public static String likedTracksUri(String userId) {
+        return "spotify:user:" + userId + ":collection";
+    }
+
+    /**
+     * Numero di brani di una playlist: lo schema di febbraio 2026 lo espone in "items.total",
+     * quello precedente in "tracks.total".
+     */
+    public static int playlistTrackCount(JsonHelper.JsonObject item) {
+        JsonHelper.JsonObject itemsRef = item.getObject("items");
+        int total = itemsRef != null ? itemsRef.getInt("total", 0) : 0;
+        if (total == 0) {
+            JsonHelper.JsonObject tracksRef = item.getObject("tracks");
+            if (tracksRef != null) total = tracksRef.getInt("total", 0);
+        }
+        if (total == 0) total = item.getInt("total_tracks", 0);
+        return total;
+    }
+
+    /** Numero di brani salvati tra i preferiti (GET /v1/me/tracks?limit=1 → total); -1 se non disponibile. */
+    public int fetchLikedTracksCount(String accessToken) {
+        try {
+            HttpRequest.Builder builder = HttpRequest.newBuilder()
+                    .uri(URI.create("https://api.spotify.com/v1/me/tracks?limit=1"))
+                    .GET()
+                    .timeout(Duration.ofSeconds(10));
+            JsonHelper.JsonObject json = JsonHelper.parseObject(executeWithRetry(builder, accessToken).body());
+            return json != null ? json.getInt("total", 0) : 0;
+        } catch (Exception e) {
+            logger.warn("[LIKED TRACKS] Conteggio brani preferiti non disponibile: {}", e.getMessage());
+            return -1;
+        }
+    }
+
     public List<UserPlaylist> fetchUserPlaylists(String accessToken, String currentUserId, boolean includeCollaborative)
             throws IOException, InterruptedException, SpotifyApiException {
 
@@ -396,9 +462,7 @@ public class SpotifyApiClient {
                     boolean isCollaborative = item.getBoolean("collaborative", false);
                     boolean isPublic = item.getBoolean("public", true);
 
-                    int total = 0;
-                    JsonHelper.JsonObject tracksRef = item.getObject("tracks");
-                    if (tracksRef != null) total = tracksRef.getInt("total", 0);
+                    int total = playlistTrackCount(item);
 
                     String ownerId = "";
                     String ownerName = "Spotify";
@@ -412,7 +476,8 @@ public class SpotifyApiClient {
                     boolean isAllowedCollab = isCollaborative && includeCollaborative;
 
                     if (isOwner || isAllowedCollab) {
-                        filteredPlaylists.add(new UserPlaylist(id, uri, name, desc, total, ownerId, ownerName, isCollaborative, isPublic));
+                        String imageUrl = pickImage(item.getArray("images"), 300);
+                        filteredPlaylists.add(new UserPlaylist(id, uri, name, desc, total, ownerId, ownerName, isCollaborative, isPublic, imageUrl));
                     }
                 }
             }
@@ -427,6 +492,13 @@ public class SpotifyApiClient {
         }
 
         logger.info("[PLAYLISTS LOADED] Recuperate {} playlist create dall'utente (dopo filtraggio owner.id)", filteredPlaylists.size());
+
+        // Raccolta "Brani preferiti" sempre in cima (come nel client Android)
+        int likedCount = fetchLikedTracksCount(accessToken);
+        if (likedCount >= 0) {
+            filteredPlaylists.add(0, new UserPlaylist(LIKED_TRACKS_ID, likedTracksUri(currentUserId), "Brani preferiti",
+                    "I brani a cui hai messo Mi piace", likedCount, currentUserId, "La tua raccolta", false, false, ""));
+        }
         return filteredPlaylists;
     }
 
@@ -435,72 +507,120 @@ public class SpotifyApiClient {
     public List<SearchResultItem> fetchPlaylistTracks(String accessToken, String playlistId)
             throws IOException, InterruptedException, SpotifyApiException {
 
-        String url = "https://api.spotify.com/v1/playlists/" + playlistId + "/items?limit=50";
-        logger.info("[API ACTION] Recupero brani della playlist '{}' tramite GET /items", playlistId);
-
-        HttpRequest.Builder builder = HttpRequest.newBuilder()
-                .uri(URI.create(url))
-                .GET()
-                .timeout(Duration.ofSeconds(12));
-
-        HttpResponse<String> resp;
-        try {
-            resp = executeWithRetry(builder, accessToken);
-        } catch (SpotifyApiException e) {
-            if (e.getStatusCode() == 404) {
-                logger.warn("[PLAYLIST FALLBACK] /items ha restituito 404 per playlist {}. Fallback su /tracks...", playlistId);
-                String fallbackUrl = "https://api.spotify.com/v1/playlists/" + playlistId + "/tracks?limit=50";
-                HttpRequest.Builder fbBuilder = HttpRequest.newBuilder().uri(URI.create(fallbackUrl)).GET().timeout(Duration.ofSeconds(12));
-                resp = executeWithRetry(fbBuilder, accessToken);
-            } else {
-                throw e;
-            }
-        }
+        boolean liked = isLikedTracks(playlistId);
+        String url = liked
+                ? "https://api.spotify.com/v1/me/tracks?limit=50"
+                : "https://api.spotify.com/v1/playlists/" + playlistId + "/items?limit=50";
+        logger.info("[API ACTION] Recupero brani di '{}'", liked ? "Brani preferiti" : playlistId);
 
         List<SearchResultItem> results = new ArrayList<>();
-        JsonHelper.JsonObject json = JsonHelper.parseObject(resp.body());
-        if (json != null) {
+        boolean triedFallback = liked;
+        while (url != null && results.size() < MAX_PLAYLIST_TRACKS) {
+            HttpRequest.Builder builder = HttpRequest.newBuilder()
+                    .uri(URI.create(url))
+                    .GET()
+                    .timeout(Duration.ofSeconds(12));
+
+            HttpResponse<String> resp;
+            try {
+                resp = executeWithRetry(builder, accessToken);
+            } catch (SpotifyApiException e) {
+                int code = e.getStatusCode();
+                if (!triedFallback && results.isEmpty() && (code == 404 || code == 400 || code == 403)) {
+                    logger.warn("[PLAYLIST FALLBACK] /items ha restituito {} per playlist {}. Fallback su /tracks...", code, playlistId);
+                    triedFallback = true;
+                    url = "https://api.spotify.com/v1/playlists/" + playlistId + "/tracks?limit=50";
+                    continue;
+                }
+                throw e;
+            }
+
+            JsonHelper.JsonObject json = JsonHelper.parseObject(resp.body());
+            if (json == null) break;
             JsonHelper.JsonArray items = json.getArray("items");
             if (items != null) {
                 for (Object o : items) {
+                    if (results.size() >= MAX_PLAYLIST_TRACKS) break;
                     if (o instanceof JsonHelper.JsonObject itemWrapper) {
                         JsonHelper.JsonObject track = itemWrapper.getObject("item");
                         if (track == null) track = itemWrapper.getObject("track");
                         if (track == null) continue;
-
                         String uri = track.getString("uri", "");
-                        String name = track.getString("name", "Traccia senza titolo");
-                        long duration = track.getLong("duration_ms", 0);
-                        String preview = track.getString("preview_url", "");
-
-                        String artists = "Artista Sconosciuto";
-                        JsonHelper.JsonArray artArr = track.getArray("artists");
-                        if (artArr != null && artArr.size() > 0) {
-                            List<String> artNames = new ArrayList<>();
-                            for (Object a : artArr) {
-                                if (a instanceof JsonHelper.JsonObject artObj) {
-                                    String aName = artObj.getString("name", "");
-                                    if (!aName.isBlank()) artNames.add(aName);
-                                }
-                            }
-                            if (!artNames.isEmpty()) {
-                                artists = String.join(", ", artNames);
-                            }
-                        }
-
-                        String album = "";
-                        JsonHelper.JsonObject albumObj = track.getObject("album");
-                        if (albumObj != null) {
-                            album = albumObj.getString("name", "");
-                        }
-
-                        results.add(new SearchResultItem(uri, name, artists, album, duration, preview));
+                        if (uri == null || uri.isBlank() || uri.startsWith("spotify:local:")) continue;
+                        results.add(parseTrackItem(track));
                     }
                 }
             }
+            Object next = json.get("next");
+            url = (next == null || next.toString().isBlank() || next.toString().equalsIgnoreCase("null")) ? null : next.toString();
         }
-        logger.info("[TRACKS LOADED] Caricati {} brani per la playlist {}", results.size(), playlistId);
+        logger.info("[TRACKS LOADED] Caricati {} brani per {}", results.size(), liked ? "Brani preferiti" : "la playlist " + playlistId);
         return results;
+    }
+
+    /** Converte un oggetto "track" (o "episode") dell'API Web in SearchResultItem. */
+    static SearchResultItem parseTrackItem(JsonHelper.JsonObject track) {
+        String uri = track.getString("uri", "");
+        String name = track.getString("name", "Traccia senza titolo");
+        long duration = track.getLong("duration_ms", 0);
+        String preview = track.getString("preview_url", "");
+
+        String artists = "Artista Sconosciuto";
+        JsonHelper.JsonArray artArr = track.getArray("artists");
+        if (artArr != null && artArr.size() > 0) {
+            List<String> artNames = new ArrayList<>();
+            for (Object a : artArr) {
+                if (a instanceof JsonHelper.JsonObject artObj) {
+                    String aName = artObj.getString("name", "");
+                    if (!aName.isBlank()) artNames.add(aName);
+                }
+            }
+            if (!artNames.isEmpty()) artists = String.join(", ", artNames);
+        }
+
+        String album = "";
+        String image;
+        JsonHelper.JsonObject albumObj = track.getObject("album");
+        JsonHelper.JsonObject showObj = track.getObject("show");
+        if (albumObj != null) {
+            album = albumObj.getString("name", "");
+            image = albumImage(albumObj, 300);
+        } else if (showObj != null) {
+            // Episodio di podcast: il "programma" fa da artista
+            artists = showObj.getString("name", artists);
+            album = "Podcast";
+            image = pickImage(track.getArray("images"), 300);
+            if (image.isBlank()) image = pickImage(showObj.getArray("images"), 300);
+        } else {
+            image = pickImage(track.getArray("images"), 300);
+        }
+        return new SearchResultItem(uri, name, artists, album, duration, preview, image);
+    }
+
+    /** Coda di Spotify Connect: brano corrente e brani successivi (GET /v1/me/player/queue). */
+    public record QueueSnapshot(SearchResultItem current, List<SearchResultItem> upcoming) {}
+
+    public QueueSnapshot fetchQueue(String accessToken) throws IOException, InterruptedException, SpotifyApiException {
+        logger.debug("[API ACTION] Lettura coda di riproduzione (GET /v1/me/player/queue)");
+        HttpRequest.Builder builder = HttpRequest.newBuilder()
+                .uri(URI.create("https://api.spotify.com/v1/me/player/queue"))
+                .GET()
+                .timeout(Duration.ofSeconds(10));
+        HttpResponse<String> resp = executeWithRetry(builder, accessToken);
+        JsonHelper.JsonObject json = JsonHelper.parseObject(resp.body());
+        SearchResultItem current = null;
+        List<SearchResultItem> upcoming = new ArrayList<>();
+        if (json != null) {
+            JsonHelper.JsonObject cur = json.getObject("currently_playing");
+            if (cur != null) current = parseTrackItem(cur);
+            JsonHelper.JsonArray queue = json.getArray("queue");
+            if (queue != null) {
+                for (Object o : queue) {
+                    if (o instanceof JsonHelper.JsonObject t) upcoming.add(parseTrackItem(t));
+                }
+            }
+        }
+        return new QueueSnapshot(current, upcoming);
     }
 
     // --- Sezione Ricerca (Cache, Paginazione, limit <= 10) ---
@@ -576,7 +696,7 @@ public class SpotifyApiClient {
                                 album = albumObj.getString("name", "");
                             }
 
-                            results.add(new SearchResultItem(uri, name, artists, album, duration, preview));
+                            results.add(new SearchResultItem(uri, name, artists, album, duration, preview, albumImage(albumObj, 300)));
                         }
                     }
                 }
@@ -831,7 +951,8 @@ public class SpotifyApiClient {
         return res.success();
     }
 
-    public boolean setVolume(String accessToken, int percent, String deviceId) {
+    /** Imposta il volume del dispositivo Connect; il risultato distingue "nessun dispositivo" e "volume non regolabile". */
+    public PlayerCommandResult setVolume(String accessToken, int percent, String deviceId) {
         int clamped = Math.max(0, Math.min(100, percent));
         logger.info("[PLAYER ACTION] Richiesta Impostazione Volume a {}% su device_id='{}'", clamped, deviceId);
         String url = "https://api.spotify.com/v1/me/player/volume?volume_percent=" + clamped;
@@ -844,8 +965,7 @@ public class SpotifyApiClient {
                 .PUT(HttpRequest.BodyPublishers.noBody())
                 .timeout(Duration.ofSeconds(6));
 
-        PlayerCommandResult res = executePlayerCommand(builder, accessToken);
-        return res.success();
+        return executePlayerCommand(builder, accessToken);
     }
 
     public boolean setShuffle(String accessToken, boolean state, String deviceId) {
@@ -893,7 +1013,8 @@ public class SpotifyApiClient {
             boolean shuffle,
             boolean repeat,
             String deviceId,
-            String deviceName
+            String deviceName,
+            String imageUrl
     ) {}
 
     public PlaybackStatus getCurrentlyPlaying(String accessToken) {
@@ -949,8 +1070,10 @@ public class SpotifyApiClient {
                         String album = "";
                         JsonHelper.JsonObject alb = item.getObject("album");
                         if (alb != null) album = alb.getString("name", "");
+                        // Episodi podcast: copertina dello show
+                        String image = alb != null ? albumImage(alb, 600) : pickImage(item.getArray("images"), 600);
 
-                        return new PlaybackStatus(playing, progress, uri, name, artists, album, dur, vol, shuffle, repeat, devId, devName);
+                        return new PlaybackStatus(playing, progress, uri, name, artists, album, dur, vol, shuffle, repeat, devId, devName, image);
                     }
                 }
             }

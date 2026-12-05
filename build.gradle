@@ -1,13 +1,21 @@
-// Top-level build file where you can add configuration options common to all sub-projects/modules.
+// Progetto radice: applicazione desktop SpotLite (Java/Swing). Il modulo :app è il client Android.
 plugins {
     id 'java'
     id 'application'
     id 'com.android.application' version '8.6.0' apply false
 }
 
+version = '0.4.0'
+
 java {
     sourceCompatibility = JavaVersion.VERSION_17
     targetCompatibility = JavaVersion.VERSION_17
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+    // Bytecode e API Java 17 anche quando Gradle gira su un JDK più recente
+    options.release = 17
 }
 
 sourceSets {
@@ -29,3 +37,47 @@ application {
     mainClass = 'com.spotlite.Main'
 }
 
+/**
+ * JAR unico eseguibile: classi SpotLite + Log4j + motore librespot-java incluso come risorsa
+ * (estratto automaticamente al primo avvio). Output: build/dist/SpotLite-<versione>.jar
+ */
+tasks.register('fatJar', Jar) {
+    group = 'build'
+    description = 'Crea il JAR desktop autonomo (java -jar SpotLite.jar)'
+    dependsOn tasks.named('classes')
+    archiveFileName = "SpotLite-${project.version}.jar"
+    destinationDirectory = layout.buildDirectory.dir('dist')
+    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+    zip64 = true
+
+    manifest {
+        attributes(
+                'Main-Class': 'com.spotlite.Main',
+                'Implementation-Title': 'SpotLite',
+                'Implementation-Version': project.version,
+                'Multi-Release': 'true'
+        )
+    }
+
+    from sourceSets.main.output
+    from({
+        fileTree('lib').matching { include 'log4j*.jar' }.collect { zipTree(it) }
+    }) {
+        exclude 'META-INF/*.SF', 'META-INF/*.DSA', 'META-INF/*.RSA', 'META-INF/MANIFEST.MF'
+        exclude 'module-info.class', 'META-INF/versions/*/module-info.class'
+    }
+    from('lib') {
+        include 'librespot-player.jar'
+        into 'bundled'
+    }
+}
+
+/** Esegue la suite di test SpotLite (exit code != 0 in caso di fallimento). */
+tasks.register('unitTests', JavaExec) {
+    group = 'verification'
+    description = 'Esegue com.spotlite.test.SpotLiteUnitTests'
+    dependsOn tasks.named('classes')
+    classpath = sourceSets.main.runtimeClasspath
+    mainClass = 'com.spotlite.test.SpotLiteUnitTests'
+    systemProperty 'java.awt.headless', 'true'
+}

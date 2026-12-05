@@ -10,6 +10,7 @@ public class TrackInfo {
     private boolean wrappedEligible = false;
     private boolean scrobbled = false;
     private String previewUrl = "";
+    private String imageUrl = "";
 
     public TrackInfo() {}
 
@@ -62,12 +63,16 @@ public class TrackInfo {
     public String getPreviewUrl() { return previewUrl; }
     public void setPreviewUrl(String previewUrl) { this.previewUrl = previewUrl; }
 
+    public String getImageUrl() { return imageUrl; }
+    public void setImageUrl(String imageUrl) { this.imageUrl = imageUrl != null ? imageUrl : ""; }
+
     public TrackInfo copy() {
         TrackInfo copy = new TrackInfo(this.uri, this.title, this.artist, this.album, this.durationMs);
         copy.positionMs = this.positionMs;
         copy.wrappedEligible = this.wrappedEligible;
         copy.scrobbled = this.scrobbled;
         copy.previewUrl = this.previewUrl;
+        copy.imageUrl = this.imageUrl;
         return copy;
     }
 }

@@ -1,123 +1,93 @@
 <?xml version="1.0" encoding="utf-8"?>
-<androidx.constraintlayout.widget.ConstraintLayout xmlns:android="http://schemas.android.com/apk/res/android"
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:id="@+id/rootLayout"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="@color/spotify_dark">
+    android:background="@color/sl_background">
 
-    <!-- Top App Bar / Header -->
+    <!-- Sfondo ambientale: gradiente colorato con il colore dominante della copertina -->
+    <View
+        android:id="@+id/ambientBackground"
+        android:layout_width="match_parent"
+        android:layout_height="520dp" />
+
     <LinearLayout
-        android:id="@+id/headerBar"
         android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:orientation="horizontal"
-        android:gravity="center_vertical"
-        android:paddingHorizontal="16dp"
-        android:paddingVertical="12dp"
-        android:background="@color/spotify_card"
-        app:layout_constraintTop_toTopOf="parent">
-
-        <TextView
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_weight="1"
-            android:text="🟢 SpotLite"
-            android:textColor="@color/text_white"
-            android:textSize="20sp"
-            android:textStyle="bold" />
-
-        <TextView
-            android:id="@+id/tvHeaderStatus"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:text="In attesa login"
-            android:textColor="@color/spotify_green"
-            android:background="@drawable/badge_connected"
-            android:textSize="11sp"
-            android:layout_marginEnd="8dp" />
-
-        <TextView
-            android:id="@+id/tvHeaderDevice"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:text="🎧 Connect"
-            android:textColor="@color/text_white"
-            android:background="@drawable/badge_disconnected"
-            android:textSize="11sp" />
-    </LinearLayout>
-
-    <!-- Main Content Container with ScrollView -->
-    <ScrollView
-        android:id="@+id/mainScrollView"
-        android:layout_width="match_parent"
-        android:layout_height="0dp"
-        android:fillViewport="true"
-        app:layout_constraintTop_toBottomOf="@id/headerBar"
-        app:layout_constraintBottom_toTopOf="@id/bottomNav">
+        android:layout_height="match_parent"
+        android:orientation="vertical">
 
         <FrameLayout
             android:id="@+id/contentFrame"
             android:layout_width="match_parent"
-            android:layout_height="wrap_content">
+            android:layout_height="0dp"
+            android:layout_weight="1">
 
-            <!-- Tab 1: Now Playing View -->
             <include
                 android:id="@+id/viewNowPlaying"
                 layout="@layout/view_now_playing"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
                 android:visibility="visible" />
 
-            <!-- Tab 2: Playlists View -->
             <include
                 android:id="@+id/viewPlaylists"
                 layout="@layout/view_playlists"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
                 android:visibility="gone" />
 
-            <!-- Tab 3: Search View -->
             <include
                 android:id="@+id/viewSearch"
                 layout="@layout/view_search"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
                 android:visibility="gone" />
 
-            <!-- Tab 4: Wrapped View -->
             <include
                 android:id="@+id/viewWrapped"
                 layout="@layout/view_wrapped"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
                 android:visibility="gone" />
 
-            <!-- Tab 5: Settings View -->
             <include
                 android:id="@+id/viewSettings"
                 layout="@layout/view_settings"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
                 android:visibility="gone" />
-
         </FrameLayout>
-    </ScrollView>
 
-    <!-- Bottom Navigation Bar -->
-    <com.google.android.material.bottomnavigation.BottomNavigationView
-        android:id="@+id/bottomNav"
-        android:layout_width="match_parent"
-        android:layout_height="68dp"
-        android:background="@color/spotify_card"
-        app:itemIconTint="@color/selector_nav_tint"
-        app:itemTextColor="@color/selector_nav_tint"
-        app:itemIconSize="20dp"
-        app:itemPaddingTop="6dp"
-        app:itemPaddingBottom="6dp"
-        app:itemTextAppearanceInactive="@style/BottomNavText"
-        app:itemTextAppearanceActive="@style/BottomNavText"
-        app:labelVisibilityMode="labeled"
-        app:menu="@menu/bottom_nav_menu"
-        app:layout_constraintBottom_toBottomOf="parent" />
+        <include
+            android:id="@+id/miniPlayer"
+            layout="@layout/view_mini_player"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:visibility="gone" />
 
-    <!-- Embedded Web Player for Direct Local Audio Output (Visible with micro-alpha to prevent Chromium throttling) -->
+        <com.google.android.material.bottomnavigation.BottomNavigationView
+            android:id="@+id/bottomNav"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:background="@color/sl_surface"
+            app:itemActiveIndicatorStyle="@style/SL.NavIndicator"
+            app:itemIconSize="22dp"
+            app:itemIconTint="@color/selector_nav_tint"
+            app:itemTextAppearanceActive="@style/SL.NavLabel"
+            app:itemTextAppearanceInactive="@style/SL.NavLabel"
+            app:itemTextColor="@color/selector_nav_tint"
+            app:labelVisibilityMode="labeled"
+            app:elevation="0dp"
+            app:menu="@menu/bottom_nav_menu" />
+    </LinearLayout>
+
+    <!-- Web Playback SDK invisibile (alpha minima per evitare il throttling di Chromium) -->
     <WebView
         android:id="@+id/playerWebView"
         android:layout_width="1dp"
         android:layout_height="1dp"
-        android:alpha="0.001"
-        android:visibility="visible"
-        app:layout_constraintBottom_toBottomOf="parent"
-        app:layout_constraintStart_toStartOf="parent" />
+        android:layout_gravity="bottom|start"
+        android:alpha="0.001" />
 
-</androidx.constraintlayout.widget.ConstraintLayout>
+</FrameLayout>
