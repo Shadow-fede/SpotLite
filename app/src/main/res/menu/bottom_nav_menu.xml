@@ -18,6 +18,6 @@
         android:title="@string/nav_wrapped" />
     <item
         android:id="@+id/nav_item_settings"
-        android:icon="@drawable/ic_settings"
+        android:icon="@drawable/ic_account"
         android:title="@string/nav_settings" />
 </menu>

@@ -61,6 +61,14 @@ public class SpotifyEngine {
     private volatile boolean isRunning = true;
     private long lastWebPlayerOpenTime = 0;
 
+    // Modello di posizione: ultima posizione nota + istante di campionamento (interpolazione fluida
+    // tra un polling e l'altro) e protezione dopo un seek, così uno stato "vecchio" restituito dalla
+    // Web API non riporta la barra indietro.
+    private long positionSampledAt = System.currentTimeMillis();
+    private long pendingSeekMs = -1;
+    private long pendingSeekAt = 0;
+    private long playStateGuardUntil = 0;
+
     public SpotifyEngine(AppConfig config, WrappedTracker tracker) {
         this.config = config;
         this.tracker = tracker;
@@ -131,6 +139,31 @@ public class SpotifyEngine {
 
     public synchronized TrackInfo getCurrentTrack() {
         return currentTrack;
+    }
+
+    /** Posizione corrente stimata (ultima posizione nota + tempo trascorso se in riproduzione). */
+    public synchronized long getInterpolatedPositionMs() {
+        long pos = currentTrack.getPositionMs();
+        if (playbackState == PlaybackState.PLAYING) pos += System.currentTimeMillis() - positionSampledAt;
+        long dur = currentTrack.getDurationMs();
+        if (dur > 0) pos = Math.min(pos, dur);
+        return Math.max(0, pos);
+    }
+
+    public synchronized String getActiveDeviceName() {
+        return activeDevice != null ? activeDevice : "";
+    }
+
+    private void anchorPosition(long posMs) {
+        currentTrack.setPositionMs(Math.max(0, posMs));
+        positionSampledAt = System.currentTimeMillis();
+    }
+
+    /** Cambia lo stato mantenendo continua la posizione interpolata. */
+    private void changePlaybackState(PlaybackState next) {
+        if (next == playbackState) return;
+        anchorPosition(getInterpolatedPositionMs());
+        playbackState = next;
     }
 
     public synchronized int getVolume() {
@@ -251,11 +284,35 @@ public class SpotifyEngine {
                     status.albumName(),
                     status.durationMs()
             );
+            pendingSeekMs = -1;
+        }
+        if (status.imageUrl() != null && !status.imageUrl().isBlank()) {
+            currentTrack.setImageUrl(status.imageUrl());
+        }
+        if (status.durationMs() > 0) currentTrack.setDurationMs(status.durationMs());
+
+        long now = System.currentTimeMillis();
+        PlaybackState reportedState = status.isPlaying() ? PlaybackState.PLAYING : PlaybackState.PAUSED;
+        if (trackChanged || now >= playStateGuardUntil) {
+            changePlaybackState(reportedState);
         }
 
-        currentTrack.updatePosition(status.progressMs());
+        boolean acceptPosition = true;
+        if (pendingSeekMs >= 0) {
+            long elapsed = now - pendingSeekAt;
+            long expected = pendingSeekMs + (playbackState == PlaybackState.PLAYING ? elapsed : 0);
+            long reported = status.progressMs();
+            if (Math.abs(reported - expected) < 2500 || Math.abs(reported - pendingSeekMs) < 2500 || elapsed > 6000) {
+                pendingSeekMs = -1;
+            } else {
+                acceptPosition = false; // stato precedente al seek: ignorato
+            }
+        }
+        if (acceptPosition) {
+            currentTrack.updatePosition(status.progressMs());
+            positionSampledAt = now;
+        }
 
-        this.playbackState = status.isPlaying() ? PlaybackState.PLAYING : PlaybackState.PAUSED;
         this.shuffle = status.shuffle();
         this.repeat = status.repeat();
         this.volume = (int) ((status.volumePercent() / 100.0) * 65535.0);
@@ -272,6 +329,7 @@ public class SpotifyEngine {
     private synchronized void handleLocalPlaybackUpdate() {
         long pos = audioPlayer.getPositionMs();
         currentTrack.updatePosition(pos);
+        positionSampledAt = System.currentTimeMillis();
         this.playbackState = audioPlayer.isPlaying() ? PlaybackState.PLAYING : PlaybackState.PAUSED;
         notifyListeners();
     }
@@ -406,7 +464,10 @@ public class SpotifyEngine {
             if (playbackState == PlaybackState.PLAYING) {
                 apiClient.pause(token, activeDeviceId);
                 if (audioPlayer.isPlaying()) audioPlayer.pause();
-                this.playbackState = PlaybackState.PAUSED;
+                synchronized (this) {
+                    changePlaybackState(PlaybackState.PAUSED);
+                    playStateGuardUntil = System.currentTimeMillis() + 2500;
+                }
                 notifyListeners();
                 return PlayResult.ok("Riproduzione in pausa");
             } else {
@@ -423,7 +484,10 @@ public class SpotifyEngine {
 
                 if (res.success()) {
                     if (!audioPlayer.isPlaying()) audioPlayer.resume();
-                    this.playbackState = PlaybackState.PLAYING;
+                    synchronized (this) {
+                        changePlaybackState(PlaybackState.PLAYING);
+                        playStateGuardUntil = System.currentTimeMillis() + 2500;
+                    }
                     notifyListeners();
                     return PlayResult.ok("Riproduzione ripresa su " + getActiveDeviceNameOrId());
                 } else if (res.isNoActiveDevice()) {
@@ -466,9 +530,16 @@ public class SpotifyEngine {
         logger.info("[ENGINE PLAYER] Comando seek a {} ms richiesto", positionMs);
         String token = getAccessToken();
         if (token != null) {
-            apiClient.seek(token, positionMs, activeDeviceId);
-            currentTrack.updatePosition(positionMs);
+            synchronized (this) {
+                long dur = currentTrack.getDurationMs();
+                long target = dur > 0 ? Math.max(0, Math.min(positionMs, dur - 500)) : Math.max(0, positionMs);
+                anchorPosition(target);
+                pendingSeekMs = target;
+                pendingSeekAt = System.currentTimeMillis();
+                positionMs = target;
+            }
             notifyListeners();
+            apiClient.seek(token, positionMs, activeDeviceId);
         }
     }
 
@@ -530,6 +601,9 @@ public class SpotifyEngine {
                 item.durationMs()
         );
         this.currentTrack.setPreviewUrl(item.previewUrl());
+        this.currentTrack.setImageUrl(item.imageUrl());
+        this.positionSampledAt = System.currentTimeMillis();
+        this.pendingSeekMs = -1;
 
         String token = getAccessToken();
         if (token == null) {
@@ -629,6 +703,8 @@ public class SpotifyEngine {
             if (playlistTracks != null && !playlistTracks.isEmpty()) {
                 SearchResultItem first = playlistTracks.get(0);
                 this.currentTrack = new TrackInfo(first.uri(), first.title(), first.artist(), first.album(), first.durationMs());
+                this.currentTrack.setImageUrl(first.imageUrl());
+                this.positionSampledAt = System.currentTimeMillis();
             }
             this.playbackState = PlaybackState.PLAYING;
             notifyListeners();

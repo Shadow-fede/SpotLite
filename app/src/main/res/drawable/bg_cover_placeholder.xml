@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Dimensione intrinseca esplicita: con scaleType centerCrop la nota resta proporzionata
+     (circa 30% del lato) a qualsiasi dimensione della copertina. -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item>
+        <shape android:shape="rectangle">
+            <size
+                android:width="240dp"
+                android:height="240dp" />
+            <gradient
+                android:angle="135"
+                android:endColor="#FF15151C"
+                android:startColor="#FF2B2B3A"
+                android:type="linear" />
+        </shape>
+    </item>
+    <item
+        android:width="72dp"
+        android:height="72dp"
+        android:drawable="@drawable/ic_music_placeholder"
+        android:gravity="center" />
+</layer-list>

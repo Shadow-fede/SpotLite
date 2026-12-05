@@ -10,16 +10,32 @@ android {
         applicationId "com.spotlite.android"
         minSdk 26
         targetSdk 37
-        versionCode 1
-        versionName "0.3.3"
+        versionCode 4
+        versionName "0.4.0"
 
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
+    }
+
+    // Firma: se la CI fornisce un keystore (segreti GitHub, vedi workflow) l'APK di release è firmato
+    // sempre con la stessa chiave e si aggiorna sopra la versione precedente; altrimenti viene usata
+    // la chiave di debug, così l'APK scaricato da GitHub resta comunque installabile.
+    def releaseKeystore = System.getenv('SPOTLITE_KEYSTORE_FILE')
+    signingConfigs {
+        if (releaseKeystore) {
+            release {
+                storeFile file(releaseKeystore)
+                storePassword System.getenv('SPOTLITE_KEYSTORE_PASSWORD')
+                keyAlias System.getenv('SPOTLITE_KEY_ALIAS')
+                keyPassword System.getenv('SPOTLITE_KEY_PASSWORD')
+            }
+        }
     }
 
     buildTypes {
         release {
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+            signingConfig releaseKeystore ? signingConfigs.release : signingConfigs.debug
         }
         debug {
             debuggable true
@@ -31,18 +47,22 @@ android {
         targetCompatibility JavaVersion.VERSION_17
     }
 
-    sourceSets {
-        main {
-            jniLibs.srcDirs = ['src/main/jniLibs']
-        }
+    buildFeatures {
+        buildConfig true
+    }
+
+    // Il lint di AGP 8.6 non riconosce la versione del JDK 25 usato dal daemon Gradle
+    // ("25.0.x") e fa fallire lintVitalAnalyzeRelease: in assembleRelease lo saltiamo.
+    lint {
+        checkReleaseBuilds false
+        abortOnError false
     }
 }
 
 dependencies {
-    implementation 'androidx.appcompat:appcompat:1.6.1'
-    implementation 'com.google.android.material:material:1.11.0'
-    implementation 'androidx.constraintlayout:constraintlayout:2.1.4'
-    implementation 'androidx.cardview:cardview:1.0.0'
-    implementation 'androidx.swiperefreshlayout:swiperefreshlayout:1.1.0'
+    implementation 'androidx.appcompat:appcompat:1.7.0'
+    implementation 'com.google.android.material:material:1.12.0'
+    implementation 'androidx.constraintlayout:constraintlayout:2.2.0'
+    implementation 'androidx.recyclerview:recyclerview:1.3.2'
     implementation 'androidx.media:media:1.7.0'
 }

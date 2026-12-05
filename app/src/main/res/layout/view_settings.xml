@@ -1,170 +1,219 @@
 <?xml version="1.0" encoding="utf-8"?>
-<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+<androidx.core.widget.NestedScrollView xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
-    android:layout_height="match_parent"
-    android:orientation="vertical"
-    android:padding="16dp">
+    android:layout_height="match_parent">
 
-    <TextView
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:text="Impostazioni &amp; Account"
-        android:textColor="@color/text_white"
-        android:textSize="22sp"
-        android:textStyle="bold" />
-
-    <!-- Auth Card -->
-    <androidx.cardview.widget.CardView
+    <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="16dp"
-        app:cardCornerRadius="12dp"
-        app:cardBackgroundColor="@color/spotify_card">
+        android:orientation="vertical"
+        android:paddingHorizontal="16dp"
+        android:paddingTop="16dp"
+        android:paddingBottom="24dp">
 
-        <LinearLayout
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="4dp"
+            android:text="Account"
+            android:textAppearance="@style/SL.Text.Display" />
+
+        <!-- Profilo -->
+        <com.google.android.material.card.MaterialCardView
+            style="@style/SL.Card"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:orientation="vertical"
-            android:padding="16dp">
+            android:layout_marginTop="20dp">
 
-            <TextView
-                android:layout_width="wrap_content"
+            <LinearLayout
+                android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:text="Autenticazione Spotify (PKCE RFC 7636)"
-                android:textColor="@color/text_white"
-                android:textSize="15sp"
-                android:textStyle="bold" />
+                android:orientation="vertical"
+                android:padding="18dp">
 
-            <TextView
-                android:id="@+id/tvUserAccountStatus"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="4dp"
-                android:text="Stato: Non Autenticato"
-                android:textColor="@color/text_gray"
-                android:textSize="13sp" />
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
 
-            <Button
-                android:id="@+id/btnLoginSpotify"
-                android:layout_width="match_parent"
-                android:layout_height="48dp"
-                android:layout_marginTop="12dp"
-                android:background="@drawable/btn_spotify_green"
-                android:text="Accedi con Spotify (OAuth Browser)"
-                android:textColor="@color/spotify_dark"
-                android:textStyle="bold" />
+                    <FrameLayout
+                        android:layout_width="52dp"
+                        android:layout_height="52dp"
+                        android:background="@drawable/bg_chip_accent">
 
-            <Button
-                android:id="@+id/btnManualCode"
-                android:layout_width="match_parent"
-                android:layout_height="40dp"
-                android:layout_marginTop="8dp"
-                android:background="@drawable/btn_spotify_dark"
-                android:text="Incolla URL di Redirect / Codice"
-                android:textColor="@color/spotify_green"
-                android:textSize="12sp" />
+                        <ImageView
+                            android:layout_width="28dp"
+                            android:layout_height="28dp"
+                            android:layout_gravity="center"
+                            android:src="@drawable/ic_account"
+                            app:tint="@color/sl_accent" />
+                    </FrameLayout>
 
-            <Button
-                android:id="@+id/btnLogoutSpotify"
-                android:layout_width="match_parent"
-                android:layout_height="44dp"
-                android:layout_marginTop="8dp"
-                android:background="@drawable/btn_spotify_dark"
-                android:text="Disconnetti Account"
-                android:textColor="@color/error_red"
-                android:visibility="gone" />
-        </LinearLayout>
-    </androidx.cardview.widget.CardView>
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="14dp"
+                        android:layout_weight="1"
+                        android:orientation="vertical">
 
-    <!-- Custom Client ID Card (429 Fix) -->
-    <androidx.cardview.widget.CardView
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="16dp"
-        app:cardCornerRadius="12dp"
-        app:cardBackgroundColor="@color/spotify_card">
+                        <TextView
+                            android:id="@+id/tvUserName"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:ellipsize="end"
+                            android:singleLine="true"
+                            android:text="Ospite"
+                            android:textAppearance="@style/SL.Text.Title"
+                            android:textSize="18sp" />
 
-        <LinearLayout
+                        <TextView
+                            android:id="@+id/tvUserAccountStatus"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="2dp"
+                            android:text="Non connesso a Spotify"
+                            android:textAppearance="@style/SL.Text.Body" />
+                    </LinearLayout>
+                </LinearLayout>
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnLoginSpotify"
+                    style="@style/SL.Button.Primary"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="18dp"
+                    android:text="Accedi con Spotify" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnManualCode"
+                    style="@style/SL.Button.Tonal"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:text="Incolla URL o codice di accesso"
+                    app:icon="@drawable/ic_link" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnLogoutSpotify"
+                    style="@style/SL.Button.Outlined"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:text="Esci"
+                    android:textColor="@color/sl_error"
+                    app:icon="@drawable/ic_logout"
+                    app:iconTint="@color/sl_error" />
+            </LinearLayout>
+        </com.google.android.material.card.MaterialCardView>
+
+        <!-- Riproduzione -->
+        <com.google.android.material.card.MaterialCardView
+            style="@style/SL.Card"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:orientation="vertical"
-            android:padding="16dp">
+            android:layout_marginTop="12dp">
 
-            <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:text="Client ID Personale (Risoluzione Errore 429)"
-                android:textColor="@color/text_white"
-                android:textSize="14sp"
-                android:textStyle="bold" />
-
-            <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="4dp"
-                android:text="Se ricevi l'errore 429 da Spotify, inserisci il tuo Client ID da developer.spotify.com con redirect: http://127.0.0.1:5588/login"
-                android:textColor="@color/text_gray"
-                android:textSize="11sp" />
-
-            <EditText
-                android:id="@+id/etClientId"
+            <LinearLayout
                 android:layout_width="match_parent"
-                android:layout_height="44dp"
-                android:layout_marginTop="8dp"
-                android:background="@drawable/bg_card_elevated"
-                android:hint="Client ID personale (opzionale)"
-                android:paddingHorizontal="12dp"
-                android:textColor="@color/text_white"
-                android:textColorHint="@color/text_gray"
-                android:textSize="13sp"
-                android:singleLine="true" />
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:padding="18dp">
 
-            <Button
-                android:id="@+id/btnSaveClientId"
-                android:layout_width="wrap_content"
-                android:layout_height="36dp"
-                android:layout_gravity="end"
-                android:layout_marginTop="8dp"
-                android:background="@drawable/btn_spotify_green"
-                android:text="Salva ID"
-                android:textColor="@color/spotify_dark"
-                android:textSize="12sp"
-                android:paddingHorizontal="16dp" />
-        </LinearLayout>
-    </androidx.cardview.widget.CardView>
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="Riproduzione"
+                    android:textAppearance="@style/SL.Text.Title"
+                    android:textSize="17sp" />
 
-    <!-- Diagnostics & Engine Card -->
-    <androidx.cardview.widget.CardView
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="16dp"
-        app:cardCornerRadius="12dp"
-        app:cardBackgroundColor="@color/spotify_card">
+                <TextView
+                    android:id="@+id/tvPlaybackEngine"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="6dp"
+                    android:text="Dispositivo attivo: nessuno"
+                    android:textAppearance="@style/SL.Text.Body" />
 
-        <LinearLayout
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnSettingsDevices"
+                    style="@style/SL.Button.Tonal"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    android:text="Scegli dispositivo Spotify Connect"
+                    app:icon="@drawable/ic_devices" />
+            </LinearLayout>
+        </com.google.android.material.card.MaterialCardView>
+
+        <!-- Client ID sviluppatore -->
+        <com.google.android.material.card.MaterialCardView
+            style="@style/SL.Card"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:orientation="vertical"
-            android:padding="16dp">
+            android:layout_marginTop="12dp">
 
-            <TextView
-                android:layout_width="wrap_content"
+            <LinearLayout
+                android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:text="Architettura &amp; Test Suite"
-                android:textColor="@color/text_white"
-                android:textSize="14sp"
-                android:textStyle="bold" />
+                android:orientation="vertical"
+                android:padding="18dp">
 
-            <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="6dp"
-                android:text="• SpotLite Core: Java 17/21/25 &amp; Android AudioTrack Service\n• Test Unitari: 10/10 PASSATI (RFC 7636, Search Limit, Owner Filtering, Streak)\n• Widevine Web Bridge &amp; Spotify Connect Attivo"
-                android:textColor="@color/text_gray"
-                android:textSize="12sp"
-                android:lineSpacingExtra="3dp" />
-        </LinearLayout>
-    </androidx.cardview.widget.CardView>
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="Client ID sviluppatore"
+                    android:textAppearance="@style/SL.Text.Title"
+                    android:textSize="17sp" />
 
-</LinearLayout>
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="6dp"
+                    android:text="Usa un tuo Client ID da developer.spotify.com (Redirect URI: http://127.0.0.1:5588/login) per evitare i limiti di richieste (HTTP 429)."
+                    android:textAppearance="@style/SL.Text.Body" />
+
+                <com.google.android.material.textfield.TextInputLayout
+                    style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    android:hint="Client ID"
+                    app:boxCornerRadiusBottomEnd="14dp"
+                    app:boxCornerRadiusBottomStart="14dp"
+                    app:boxCornerRadiusTopEnd="14dp"
+                    app:boxCornerRadiusTopStart="14dp"
+                    app:startIconDrawable="@drawable/ic_key">
+
+                    <com.google.android.material.textfield.TextInputEditText
+                        android:id="@+id/etClientId"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:inputType="text"
+                        android:singleLine="true"
+                        android:textColor="@color/sl_text" />
+                </com.google.android.material.textfield.TextInputLayout>
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnSaveClientId"
+                    style="@style/SL.Button.Tonal"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_gravity="end"
+                    android:layout_marginTop="8dp"
+                    android:text="Salva" />
+            </LinearLayout>
+        </com.google.android.material.card.MaterialCardView>
+
+        <TextView
+            android:id="@+id/tvAppVersion"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="20dp"
+            android:gravity="center"
+            android:text="SpotLite"
+            android:textColor="@color/sl_text_tertiary"
+            android:textSize="12sp" />
+    </LinearLayout>
+</androidx.core.widget.NestedScrollView>

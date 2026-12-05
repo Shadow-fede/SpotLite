@@ -1,60 +1,57 @@
 <?xml version="1.0" encoding="utf-8"?>
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
-    android:id="@+id/layoutPlaylistItem"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
-    android:orientation="horizontal"
+    android:background="?attr/selectableItemBackground"
     android:gravity="center_vertical"
-    android:padding="12dp"
-    android:layout_marginBottom="8dp"
-    android:background="@drawable/bg_card"
-    android:foreground="?attr/selectableItemBackground"
-    android:clickable="true"
-    android:focusable="true">
+    android:orientation="horizontal"
+    android:paddingHorizontal="8dp"
+    android:paddingVertical="8dp">
 
-    <ImageView
-        android:layout_width="40dp"
-        android:layout_height="40dp"
-        android:src="@drawable/ic_playlist"
-        app:tint="@color/spotify_green" />
+    <com.google.android.material.imageview.ShapeableImageView
+        android:id="@+id/ivPlaylistCover"
+        android:layout_width="60dp"
+        android:layout_height="60dp"
+        android:contentDescription="@string/cd_cover"
+        android:scaleType="centerCrop"
+        android:src="@drawable/bg_cover_placeholder"
+        app:shapeAppearanceOverlay="@style/SL.Shape.Cover" />
 
     <LinearLayout
         android:layout_width="0dp"
         android:layout_height="wrap_content"
+        android:layout_marginStart="14dp"
         android:layout_weight="1"
-        android:orientation="vertical"
-        android:layout_marginStart="12dp">
+        android:orientation="vertical">
 
         <TextView
             android:id="@+id/tvPlaylistName"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:text="Nome Playlist"
-            android:textColor="@color/text_white"
-            android:textSize="15sp"
-            android:textStyle="bold"
+            android:ellipsize="end"
             android:singleLine="true"
-            android:ellipsize="end" />
+            android:textAppearance="@style/SL.Text.Item" />
 
         <TextView
             android:id="@+id/tvPlaylistDetails"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:text="25 brani • Personale • Tocca per aprire"
-            android:textColor="@color/text_gray"
-            android:textSize="12sp"
-            android:singleLine="true" />
+            android:layout_marginTop="2dp"
+            android:ellipsize="end"
+            android:singleLine="true"
+            android:textAppearance="@style/SL.Text.Body" />
     </LinearLayout>
 
-    <Button
+    <ImageButton
         android:id="@+id/btnPlayPlaylist"
-        android:layout_width="wrap_content"
-        android:layout_height="36dp"
-        android:background="@drawable/btn_spotify_green"
-        android:text="▶ Riproduci"
-        android:textColor="@color/spotify_dark"
-        android:textSize="12sp"
-        android:paddingHorizontal="12dp" />
-
+        android:layout_width="44dp"
+        android:layout_height="44dp"
+        android:layout_marginStart="8dp"
+        android:background="@drawable/bg_play_button"
+        android:contentDescription="@string/cd_play_pause"
+        android:padding="12dp"
+        android:scaleType="fitCenter"
+        android:src="@drawable/ic_play"
+        app:tint="@color/sl_on_accent" />
 </LinearLayout>

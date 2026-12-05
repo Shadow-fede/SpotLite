@@ -15,468 +15,479 @@ import javax.swing.*;
 import javax.swing.border.EmptyBorder;
 import javax.swing.event.DocumentEvent;
 import javax.swing.event.DocumentListener;
-import javax.swing.table.DefaultTableCellRenderer;
-import javax.swing.table.DefaultTableModel;
+import javax.swing.table.AbstractTableModel;
+import javax.swing.table.JTableHeader;
+import javax.swing.table.TableCellRenderer;
+import javax.swing.text.JTextComponent;
 import java.awt.*;
 import java.awt.datatransfer.StringSelection;
+import java.awt.event.*;
+import java.awt.geom.Ellipse2D;
+import java.awt.geom.RoundRectangle2D;
+import java.awt.image.BufferedImage;
 import java.io.File;
-import java.io.IOException;
 import java.net.URI;
+import java.util.ArrayList;
 import java.util.List;
-import java.util.concurrent.CompletableFuture;
+import java.util.Locale;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.function.Supplier;
 
+/**
+ * Interfaccia desktop di SpotLite (riprogettata da zero).
+ *
+ * Struttura: barra laterale di navigazione + area contenuti con sfondo "ambientale" colorato dalla
+ * copertina del brano + barra del player sempre visibile in basso.
+ * Tutte le chiamate di rete vengono eseguite fuori dall'EDT (prima next/prev/seek/volume
+ * bloccavano l'interfaccia).
+ */
 public class SpotLiteGuiApp extends JFrame implements SpotifyEngine.EngineListener {
 
     private static final Logger logger = LogManager.getLogger(SpotLiteGuiApp.class);
+    private static final String VERSION = "0.4.0";
 
     private final SpotifyEngine engine;
-    private final CardLayout cardLayout = new CardLayout();
-    private final JPanel centerCards = new JPanel(cardLayout);
+    private final ExecutorService actions = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "spotlite-gui-actions");
+        t.setDaemon(true);
+        return t;
+    });
 
-    // Header components
-    private JLabel statusBadge;
-    private JLabel ramLabel;
-    private JLabel cpuLabel;
-    private JButton btnTabNowPlaying;
-    private JButton btnTabPlaylists;
-    private JButton btnTabSearch;
-    private JButton btnTabWrapped;
-    private JButton btnTabDevices;
-    private JButton btnTabSettings;
+    // Struttura
+    private final CardLayout cards = new CardLayout();
+    private final JPanel pages = new JPanel(cards);
+    private AmbientPanel ambient;
+    private final List<Ui.NavItem> navItems = new ArrayList<>();
+    private String currentPage = "NOW";
+    private ToastLayer toastLayer;
 
-    // Bottom persistent player components
-    private JLabel bottomTitleLabel;
-    private JLabel bottomArtistLabel;
-    private JButton bottomPlayBtn;
-    private JButton bottomPrevBtn;
-    private JButton bottomNextBtn;
-    private JButton bottomShuffleBtn;
-    private JButton bottomRepeatBtn;
-    private JProgressBar bottomProgressBar;
-    private JLabel bottomTimeLabel;
-    private JSlider bottomVolumeSlider;
-    private JButton deviceSelectorBtn;
+    // Sidebar
+    private JLabel cpuValue, ramValue, procValue;
+    private JLabel sidebarUserName;
+    private Ui.StatusPill sidebarStatus;
 
-    // Toast notification banner
-    private JPanel toastBanner;
-    private JLabel toastLabel;
+    // Barra player
+    private Ui.CoverView barCover;
+    private JLabel barTitle, barArtist;
+    private Ui.PlayButton barPlay;
+    private Ui.IconButton barShuffle, barPrev, barNext, barRepeat, barVolumeIcon, barDevices;
+    private Ui.SeekBar barSeek, barVolume;
+    private JLabel barTime, barDuration, barDeviceLabel;
+    private int volumeBeforeMute = 50;
 
-    // Tab 1: Now Playing components
-    private JLabel npTitleLabel;
-    private JLabel npArtistLabel;
-    private JLabel npAlbumLabel;
-    private JSlider npSeekSlider;
-    private JLabel npTimeLabel;
-    private JButton npPlayBtn;
-    private JButton npShuffleBtn;
-    private JButton npRepeatBtn;
-    private JPanel npWrappedBadge;
-    private JLabel npWrappedText;
-    private JLabel statCompletedLabel;
-    private JLabel statListeningTimeLabel;
-    private JLabel statDeviceLabel;
-    private JLabel visualizerLabel;
+    // In riproduzione
+    private Ui.CoverView npCover;
+    private JLabel npContext, npTitle, npArtist, npAlbum;
+    private Ui.StatusPill npWrapped;
+    private Ui.StatCard npStatTracks, npStatMinutes, npStatDevice;
+    private String lastTrackUri = null;
 
-    // Tab 2: Playlists components (PROBLEMA 1)
-    private final DefaultListModel<UserPlaylist> playlistListModel = new DefaultListModel<>();
-    private JList<UserPlaylist> playlistJList;
-    private JTextField playlistFilterField;
-    private JLabel playlistHeaderLabel;
-    private JLabel playlistCounterLabel;
-    private DefaultTableModel playlistTracksModel;
-    private JTable playlistTracksTable;
-    private List<SearchResultItem> currentPlaylistTracks = List.of();
-    private UserPlaylist selectedPlaylist = null;
-    private JPanel playlistStatusPanel;
-    private JLabel playlistStatusMessage;
+    // Libreria
+    private final DefaultListModel<UserPlaylist> playlistModel = new DefaultListModel<>();
+    private JList<UserPlaylist> playlistList;
+    private List<UserPlaylist> allPlaylists = List.of();
+    private Ui.TextInput playlistFilter;
+    private JLabel playlistCount;
+    private Ui.CoverView plCover;
+    private JLabel plName, plInfo, plStatus;
+    private Ui.PillButton plPlayAll;
+    private final TrackTableModel plTracksModel = new TrackTableModel();
+    private JTable plTracksTable;
+    private UserPlaylist selectedPlaylist;
 
-    // Tab 3: Search components (PROBLEMA 2: debounce, limit=10, paginazione)
-    private JTextField searchInputField;
-    private JLabel searchStatusLabel;
-    private DefaultTableModel searchResultsModel;
-    private JTable searchResultsTable;
-    private List<SearchResultItem> currentSearchResults = List.of();
-    private Timer searchDebounceTimer;
-    private int currentSearchOffset = 0;
-    private int totalSearchResults = 0;
-    private String lastExecutedSearchQuery = "";
-    private JButton searchPrevBtn;
-    private JButton searchNextBtn;
-    private JLabel searchPageLabel;
+    // Cerca
+    private Ui.TextInput searchField;
+    private JLabel searchStatus, searchPage;
+    private final TrackTableModel searchModel = new TrackTableModel();
+    private JTable searchTable;
+    private Timer searchDebounce;
+    private int searchOffset = 0;
+    private int searchTotal = 0;
+    private int searchGeneration = 0;
+    private Ui.PillButton searchPrevBtn, searchNextBtn;
 
-    // Tab 4: Wrapped components
-    private JLabel wrappedMinutesCard;
-    private JLabel wrappedCompletedCard;
-    private JLabel wrappedStreakCard;
-    private DefaultTableModel topArtistsModel;
-    private DefaultTableModel topTracksModel;
-    private DefaultTableModel recentHistoryModel;
+    // Wrapped
+    private Ui.StatCard wrMinutes, wrTracks, wrStreak;
+    private JPanel wrArtists, wrTopTracks;
+    private final SimpleTableModel historyModel = new SimpleTableModel("Orario", "Brano", "Artista", "Ascolto", "Wrapped");
 
-    // Tab 5: Devices & Connect Diagnostics components (PROBLEMA 3)
-    private DefaultTableModel devicesTableModel;
-    private JTable devicesTable;
-    private DefaultTableModel logsTableModel;
-    private JTable logsTable;
-    private JLabel activeDeviceLabel;
-    private JLabel nativeStatusLabel;
+    // Dispositivi
+    private JPanel devicesList;
+    private Ui.StatusPill nativeStatus;
+    private JLabel nativeDetail;
+    private final SimpleTableModel logsModel = new SimpleTableModel("Ora", "Metodo", "Endpoint", "HTTP", "Dettaglio");
 
-    // Tab 6: Settings components
-    private JLabel settingsAccountStatus;
-    private JLabel settingsUserIdLabel;
-    private JButton settingsLoginBtn;
-    private JButton settingsDisconnectBtn;
-    private JTextField settingsClientIdField;
-    private JTextField settingsDeviceNameField;
-    private JComboBox<String> settingsBitrateCombo;
-    private JCheckBox settingsCollabCheckbox;
-    private JLabel settingsSavedNotice;
+    // Impostazioni
+    private AvatarView settingsAvatar;
+    private JLabel settingsName, settingsUserId;
+    private Ui.StatusPill settingsStatus;
+    private Ui.PillButton settingsLogin, settingsLogout;
+    private Ui.TextInput settingsClientId, settingsDeviceName;
+    private Ui.Segmented settingsBitrate;
+    private Ui.ToggleSwitch settingsCollab;
+    private JLabel settingsSaved;
 
-    // State tracking
-    private boolean isUserSeeking = false;
-    private JDialog oauthDialog = null;
+    private JDialog oauthDialog;
 
     public SpotLiteGuiApp(SpotifyEngine engine) {
-        super("SpotLite — Standalone Spotify Client (Java)");
+        super("SpotLite");
         this.engine = engine;
-        engine.addListener(this);
-
-        initUi();
-        updateFromEngine();
-    }
-
-    private void initUi() {
         Theme.applyGlobal();
+        buildUi();
+        engine.addListener(this);
+        updateFromEngine();
+        new Timer(250, e -> tickProgress()).start();
+        new Timer(1000, e -> tickMonitor()).start();
+    }
+
+    // =====================================================================================
+    // Struttura principale
+    // =====================================================================================
+
+    private void buildUi() {
         setDefaultCloseOperation(JFrame.EXIT_ON_CLOSE);
-        setSize(1100, 760);
-        setMinimumSize(new Dimension(740, 540));
+        setSize(1240, 800);
+        setMinimumSize(new Dimension(960, 620));
         setLocationRelativeTo(null);
-        getContentPane().setBackground(Theme.BG_DARK);
-        setLayout(new BorderLayout());
+        setIconImages(List.of(appIcon(16), appIcon(32), appIcon(64), appIcon(128)));
 
-        // Header Panel
-        add(createHeaderPanel(), BorderLayout.NORTH);
+        JPanel root = new JPanel(new BorderLayout());
+        root.setBackground(Theme.BG);
+        setContentPane(root);
 
-        // Center Content Cards
-        centerCards.setBackground(Theme.BG_DARK);
-        centerCards.add(createNowPlayingPanel(), "NOW_PLAYING");
-        centerCards.add(createPlaylistsPanel(), "PLAYLISTS");
-        centerCards.add(createSearchPanel(), "SEARCH");
-        centerCards.add(createWrappedPanel(), "WRAPPED");
-        centerCards.add(createDevicesAndDiagnosticsPanel(), "DEVICES");
-        centerCards.add(createSettingsPanel(), "SETTINGS");
-        add(centerCards, BorderLayout.CENTER);
+        root.add(buildSidebar(), BorderLayout.WEST);
 
-        // Bottom Persistent Player + Toast Banner
-        JPanel southContainer = new JPanel(new BorderLayout());
-        southContainer.setBackground(Theme.BG_DARK);
-        southContainer.add(createToastBanner(), BorderLayout.NORTH);
-        southContainer.add(createBottomPlayerPanel(), BorderLayout.SOUTH);
-        add(southContainer, BorderLayout.SOUTH);
+        pages.setOpaque(false);
+        pages.add(buildNowPlayingPage(), "NOW");
+        pages.add(buildLibraryPage(), "LIBRARY");
+        pages.add(buildSearchPage(), "SEARCH");
+        pages.add(buildWrappedPage(), "WRAPPED");
+        pages.add(buildDevicesPage(), "DEVICES");
+        pages.add(buildSettingsPage(), "SETTINGS");
+
+        ambient = new AmbientPanel();
+        ambient.setLayout(new BorderLayout());
+        ambient.add(pages, BorderLayout.CENTER);
+
+        toastLayer = new ToastLayer(ambient);
+        root.add(toastLayer, BorderLayout.CENTER);
+        root.add(buildPlayerBar(), BorderLayout.SOUTH);
+
+        installShortcuts(root);
+        showPage("NOW");
     }
 
-    private JPanel createToastBanner() {
-        toastBanner = new JPanel(new BorderLayout());
-        toastBanner.setBackground(Theme.BG_CARD_ACTIVE);
-        toastBanner.setBorder(BorderFactory.createCompoundBorder(
-                BorderFactory.createMatteBorder(1, 0, 0, 0, Theme.BORDER_COLOR),
-                new EmptyBorder(8, 18, 8, 18)
-        ));
-
-        toastLabel = new JLabel("");
-        toastLabel.setFont(Theme.FONT_BOLD);
-        toastLabel.setForeground(Theme.SPOTIFY_GREEN);
-
-        JButton closeBtn = Theme.createIconButton("✕", 24, 24);
-        closeBtn.addActionListener(e -> toastBanner.setVisible(false));
-
-        toastBanner.add(toastLabel, BorderLayout.CENTER);
-        toastBanner.add(closeBtn, BorderLayout.EAST);
-        toastBanner.setVisible(false);
-        return toastBanner;
+    private static Image appIcon(int size) {
+        BufferedImage img = new BufferedImage(size, size, BufferedImage.TYPE_INT_ARGB);
+        Graphics2D g = img.createGraphics();
+        Theme.hq(g);
+        g.scale(size / 24.0, size / 24.0);
+        g.setColor(Theme.ACCENT);
+        Icons.paint(g, Icons.Type.LOGO, Theme.ACCENT);
+        g.dispose();
+        return img;
     }
 
-    public void showToast(String message, Color bg, Color fg, int seconds) {
-        SwingUtilities.invokeLater(() -> {
-            toastBanner.setBackground(bg);
-            toastLabel.setText(message);
-            toastLabel.setForeground(fg);
-            toastBanner.setVisible(true);
-
-            Timer t = new Timer(seconds * 1000, e -> toastBanner.setVisible(false));
-            t.setRepeats(false);
-            t.start();
-        });
-    }
-
-    // --- Header & Navigation ---
-
-    private JPanel createHeaderPanel() {
-        JPanel header = new JPanel(new BorderLayout());
-        header.setBackground(Theme.BG_DARK);
-        header.setBorder(new EmptyBorder(12, 18, 8, 18));
-
-        // Top Row: Title, System Monitor, Connection Badge
-        JPanel topRow = new JPanel(new BorderLayout());
-        topRow.setBackground(Theme.BG_DARK);
-
-        JPanel leftTitle = new JPanel(new FlowLayout(FlowLayout.LEFT, 10, 0));
-        leftTitle.setBackground(Theme.BG_DARK);
-        JLabel title = new JLabel("SpotLite");
-        title.setFont(Theme.FONT_TITLE);
-        title.setForeground(Theme.SPOTIFY_GREEN);
-        JLabel sub = new JLabel("Client Java");
-        sub.setFont(Theme.FONT_SUBHEADING);
-        sub.setForeground(Theme.TEXT_SECONDARY);
-        leftTitle.add(title);
-        leftTitle.add(sub);
-
-        JPanel rightInfo = new JPanel(new FlowLayout(FlowLayout.RIGHT, 14, 0));
-        rightInfo.setBackground(Theme.BG_DARK);
-        ramLabel = new JLabel("RAM: 0.0 MB");
-        ramLabel.setFont(Theme.FONT_SMALL);
-        ramLabel.setForeground(new Color(180, 255, 140));
-        cpuLabel = new JLabel("CPU: 0.0%");
-        cpuLabel.setFont(Theme.FONT_SMALL);
-        cpuLabel.setForeground(new Color(140, 200, 255));
-
-        statusBadge = new JLabel("◌ Avvio in corso...");
-        statusBadge.setFont(Theme.FONT_BOLD);
-        statusBadge.setOpaque(true);
-        statusBadge.setBackground(new Color(36, 36, 36));
-        statusBadge.setForeground(Theme.TEXT_PRIMARY);
-        statusBadge.setBorder(new EmptyBorder(4, 10, 4, 10));
-
-        rightInfo.add(ramLabel);
-        rightInfo.add(cpuLabel);
-        rightInfo.add(statusBadge);
-
-        topRow.add(leftTitle, BorderLayout.WEST);
-        topRow.add(rightInfo, BorderLayout.EAST);
-
-        // Bottom Row: Navigation Tabs
-        JPanel navRow = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 8));
-        navRow.setBackground(Theme.BG_DARK);
-
-        btnTabNowPlaying = createNavButton("In Riproduzione", "NOW_PLAYING", true);
-        btnTabPlaylists = createNavButton("Le Mie Playlist", "PLAYLISTS", false);
-        btnTabSearch = createNavButton("Cerca", "SEARCH", false);
-        btnTabWrapped = createNavButton("Spotify Wrapped", "WRAPPED", false);
-        btnTabDevices = createNavButton("Dispositivi Connect", "DEVICES", false);
-        btnTabSettings = createNavButton("Impostazioni", "SETTINGS", false);
-
-        navRow.add(btnTabNowPlaying);
-        navRow.add(btnTabPlaylists);
-        navRow.add(btnTabSearch);
-        navRow.add(btnTabWrapped);
-        navRow.add(btnTabDevices);
-        navRow.add(btnTabSettings);
-
-        header.add(topRow, BorderLayout.NORTH);
-        header.add(navRow, BorderLayout.SOUTH);
-        return header;
-    }
-
-    private JButton createNavButton(String label, String cardName, boolean active) {
-        JButton btn = new JButton(label);
-        btn.setFont(Theme.FONT_BOLD);
-        btn.setFocusPainted(false);
-        btn.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
-        setNavButtonActive(btn, active);
-
-        btn.addActionListener(e -> {
-            cardLayout.show(centerCards, cardName);
-            setNavButtonActive(btnTabNowPlaying, btn == btnTabNowPlaying);
-            setNavButtonActive(btnTabPlaylists, btn == btnTabPlaylists);
-            setNavButtonActive(btnTabSearch, btn == btnTabSearch);
-            setNavButtonActive(btnTabWrapped, btn == btnTabWrapped);
-            setNavButtonActive(btnTabDevices, btn == btnTabDevices);
-            setNavButtonActive(btnTabSettings, btn == btnTabSettings);
-
-            if (cardName.equals("PLAYLISTS") && playlistListModel.isEmpty()) {
-                reloadPlaylists();
-            } else if (cardName.equals("WRAPPED")) {
-                refreshWrappedTab();
-            } else if (cardName.equals("DEVICES")) {
-                refreshDevicesTab();
+    private void installShortcuts(JComponent root) {
+        InputMap im = root.getInputMap(JComponent.WHEN_IN_FOCUSED_WINDOW);
+        ActionMap am = root.getActionMap();
+        im.put(KeyStroke.getKeyStroke(KeyEvent.VK_SPACE, 0), "toggle");
+        im.put(KeyStroke.getKeyStroke(KeyEvent.VK_RIGHT, InputEvent.CTRL_DOWN_MASK), "next");
+        im.put(KeyStroke.getKeyStroke(KeyEvent.VK_LEFT, InputEvent.CTRL_DOWN_MASK), "prev");
+        im.put(KeyStroke.getKeyStroke(KeyEvent.VK_F, InputEvent.CTRL_DOWN_MASK), "search");
+        am.put("toggle", new AbstractAction() {
+            @Override public void actionPerformed(ActionEvent e) {
+                Component f = KeyboardFocusManager.getCurrentKeyboardFocusManager().getFocusOwner();
+                if (f instanceof JTextComponent || f instanceof JComboBox) return;
+                togglePlay();
             }
         });
-        return btn;
+        am.put("next", new AbstractAction() {
+            @Override public void actionPerformed(ActionEvent e) { run(engine::next); }
+        });
+        am.put("prev", new AbstractAction() {
+            @Override public void actionPerformed(ActionEvent e) { run(engine::prev); }
+        });
+        am.put("search", new AbstractAction() {
+            @Override public void actionPerformed(ActionEvent e) {
+                showPage("SEARCH");
+                searchField.requestFocusInWindow();
+                searchField.selectAll();
+            }
+        });
     }
 
-    private void setNavButtonActive(JButton btn, boolean active) {
-        if (active) {
-            btn.setBackground(Theme.BG_CARD_ACTIVE);
-            btn.setForeground(Theme.SPOTIFY_GREEN);
-            btn.setBorder(BorderFactory.createCompoundBorder(
-                    BorderFactory.createLineBorder(Theme.SPOTIFY_GREEN, 1, true),
-                    new EmptyBorder(6, 14, 6, 14)
-            ));
-        } else {
-            btn.setBackground(Theme.BG_DARK);
-            btn.setForeground(Theme.TEXT_SECONDARY);
-            btn.setBorder(BorderFactory.createCompoundBorder(
-                    BorderFactory.createLineBorder(Theme.BORDER_COLOR, 1, true),
-                    new EmptyBorder(6, 14, 6, 14)
-            ));
+    private void showPage(String id) {
+        currentPage = id;
+        cards.show(pages, id);
+        String[] ids = {"NOW", "LIBRARY", "SEARCH", "WRAPPED", "DEVICES", "SETTINGS"};
+        for (int i = 0; i < navItems.size(); i++) navItems.get(i).setSelected(ids[i].equals(id));
+        ambient.setStrength("NOW".equals(id) ? 1f : 0.45f);
+        switch (id) {
+            case "LIBRARY" -> { if (playlistModel.isEmpty() && engine.getAccessToken() != null) reloadPlaylists(); }
+            case "WRAPPED" -> refreshWrapped();
+            case "DEVICES" -> refreshDevices();
+            default -> { }
         }
     }
 
-    // --- Bottom Persistent Player Panel ---
+    private void run(Runnable r) {
+        actions.submit(() -> {
+            try {
+                r.run();
+            } catch (Exception ex) {
+                logger.warn("Azione fallita: {}", ex.getMessage());
+                toast("Operazione non riuscita: " + ex.getMessage(), Theme.ERROR);
+            }
+        });
+    }
 
-    private JPanel createBottomPlayerPanel() {
-        JPanel bar = new JPanel(new BorderLayout());
-        bar.setBackground(Theme.BG_CARD);
+    private void runPlay(Supplier<PlayResult> action) {
+        actions.submit(() -> {
+            PlayResult res;
+            try {
+                res = action.get();
+            } catch (Exception ex) {
+                res = PlayResult.error(ex.getMessage(), 500);
+            }
+            PlayResult r = res;
+            if (r.success()) toast(r.message(), Theme.ACCENT);
+            else if (r.noDevice()) toast(r.message(), Theme.WARNING);
+            else toast(r.message(), Theme.ERROR);
+        });
+    }
+
+    private void togglePlay() {
+        actions.submit(() -> {
+            PlayResult res = engine.playPause();
+            if (!res.success()) toast(res.message(), res.noDevice() ? Theme.WARNING : Theme.ERROR);
+        });
+    }
+
+    private void toast(String msg, Color color) {
+        SwingUtilities.invokeLater(() -> toastLayer.show(msg, color));
+    }
+
+    // =====================================================================================
+    // Barra laterale
+    // =====================================================================================
+
+    private JComponent buildSidebar() {
+        JPanel side = new JPanel();
+        side.setLayout(new BoxLayout(side, BoxLayout.Y_AXIS));
+        side.setBackground(Theme.SIDEBAR);
+        side.setBorder(new EmptyBorder(20, 14, 16, 14));
+        side.setPreferredSize(new Dimension(236, 0));
+
+        JPanel logo = Ui.transparent(new FlowLayout(FlowLayout.LEFT, 10, 0));
+        logo.setAlignmentX(Component.LEFT_ALIGNMENT);
+        logo.setMaximumSize(new Dimension(Integer.MAX_VALUE, 40));
+        logo.add(new JLabel(Icons.of(Icons.Type.LOGO, 30, Theme.ACCENT)));
+        JPanel logoText = Ui.transparent(new GridLayout(2, 1));
+        logoText.add(Ui.label("SpotLite", Theme.font(Font.BOLD, 19), Theme.TEXT));
+        logoText.add(Ui.label("Desktop " + VERSION, Theme.SMALL, Theme.TEXT_3));
+        logo.add(logoText);
+        side.add(logo);
+        side.add(Box.createVerticalStrut(26));
+
+        JLabel menu = Ui.overline("Menu");
+        menu.setAlignmentX(Component.LEFT_ALIGNMENT);
+        menu.setBorder(new EmptyBorder(0, 14, 8, 0));
+        side.add(menu);
+
+        addNav(side, Icons.Type.NOW_PLAYING, "In ascolto", "NOW");
+        addNav(side, Icons.Type.LIBRARY, "Libreria", "LIBRARY");
+        addNav(side, Icons.Type.SEARCH, "Cerca", "SEARCH");
+        addNav(side, Icons.Type.WRAPPED, "Wrapped", "WRAPPED");
+        side.add(Box.createVerticalStrut(18));
+        JLabel sys = Ui.overline("Sistema");
+        sys.setAlignmentX(Component.LEFT_ALIGNMENT);
+        sys.setBorder(new EmptyBorder(0, 14, 8, 0));
+        side.add(sys);
+        addNav(side, Icons.Type.DEVICES, "Dispositivi", "DEVICES");
+        addNav(side, Icons.Type.SETTINGS, "Impostazioni", "SETTINGS");
+
+        side.add(Box.createVerticalGlue());
+
+        // Monitor risorse
+        Ui.RoundedPanel monitor = new Ui.RoundedPanel(new GridLayout(3, 1, 0, 6), Theme.SURFACE, 14);
+        monitor.setBorderColor(Theme.OUTLINE);
+        monitor.setBorder(new EmptyBorder(12, 12, 12, 12));
+        monitor.setAlignmentX(Component.LEFT_ALIGNMENT);
+        monitor.setMaximumSize(new Dimension(Integer.MAX_VALUE, 100));
+        cpuValue = Ui.label("0.0 %", Theme.SMALL_BOLD, Theme.TEXT);
+        ramValue = Ui.label("0 MB", Theme.SMALL_BOLD, Theme.TEXT);
+        procValue = Ui.label("1", Theme.SMALL_BOLD, Theme.TEXT);
+        monitor.add(monitorRow(Icons.Type.CPU, "CPU", cpuValue, Theme.INFO));
+        monitor.add(monitorRow(Icons.Type.MEMORY, "RAM (JVM)", ramValue, Theme.ACCENT));
+        monitor.add(monitorRow(Icons.Type.LOG, "Processi", procValue, Theme.WARNING));
+        monitor.setToolTipText("<html>CPU dell'intero albero di processi SpotLite<br>(interfaccia + motore librespot + Web Player),<br>in % della capacità totale del PC, come nel Task Manager.</html>");
+        side.add(monitor);
+        side.add(Box.createVerticalStrut(10));
+
+        // Utente
+        Ui.RoundedPanel user = new Ui.RoundedPanel(new BorderLayout(10, 0), Theme.SURFACE, 14);
+        user.setBorderColor(Theme.OUTLINE);
+        user.setBorder(new EmptyBorder(10, 12, 10, 12));
+        user.setAlignmentX(Component.LEFT_ALIGNMENT);
+        user.setMaximumSize(new Dimension(Integer.MAX_VALUE, 64));
+        user.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
+        user.addMouseListener(new MouseAdapter() {
+            @Override public void mouseClicked(MouseEvent e) { showPage("SETTINGS"); }
+        });
+        user.add(new JLabel(Icons.of(Icons.Type.USER, 22, Theme.TEXT_2)), BorderLayout.WEST);
+        JPanel userText = Ui.transparent(new GridLayout(2, 1, 0, 2));
+        sidebarUserName = Ui.label("Ospite", Theme.SMALL_BOLD, Theme.TEXT);
+        sidebarStatus = new Ui.StatusPill();
+        sidebarStatus.setFont(Theme.CAPTION);
+        sidebarStatus.set("Avvio…", Theme.TEXT_2);
+        userText.add(sidebarUserName);
+        JPanel pillWrap = Ui.transparent(new FlowLayout(FlowLayout.LEFT, 0, 0));
+        pillWrap.add(sidebarStatus);
+        userText.add(pillWrap);
+        user.add(userText, BorderLayout.CENTER);
+        side.add(user);
+
+        JPanel wrap = new JPanel(new BorderLayout());
+        wrap.setBackground(Theme.SIDEBAR);
+        wrap.add(side, BorderLayout.CENTER);
+        wrap.setBorder(BorderFactory.createMatteBorder(0, 0, 0, 1, Theme.OUTLINE));
+        return wrap;
+    }
+
+    private void addNav(JPanel side, Icons.Type icon, String label, String page) {
+        Ui.NavItem item = new Ui.NavItem(icon, label, () -> showPage(page));
+        navItems.add(item);
+        side.add(item);
+        side.add(Box.createVerticalStrut(2));
+    }
+
+    private JPanel monitorRow(Icons.Type icon, String name, JLabel value, Color color) {
+        JPanel row = Ui.transparent(new BorderLayout(8, 0));
+        JLabel l = Ui.label(name, Theme.SMALL, Theme.TEXT_2);
+        l.setIcon(Icons.of(icon, 16, color));
+        l.setIconTextGap(8);
+        row.add(l, BorderLayout.WEST);
+        row.add(value, BorderLayout.EAST);
+        return row;
+    }
+
+    // =====================================================================================
+    // Barra del player
+    // =====================================================================================
+
+    private JComponent buildPlayerBar() {
+        JPanel bar = new JPanel(new BorderLayout(18, 0));
+        bar.setBackground(new Color(0x0F0F15));
         bar.setBorder(BorderFactory.createCompoundBorder(
-                BorderFactory.createMatteBorder(1, 0, 0, 0, Theme.BORDER_COLOR),
-                new EmptyBorder(8, 16, 8, 16)
-        ));
+                BorderFactory.createMatteBorder(1, 0, 0, 0, Theme.OUTLINE),
+                new EmptyBorder(12, 16, 12, 18)));
+        bar.setPreferredSize(new Dimension(0, 92));
 
-        // Left: Song Info with Album Art Badge
-        JPanel left = new JPanel(new FlowLayout(FlowLayout.LEFT, 12, 0));
-        left.setBackground(Theme.BG_CARD);
-        left.setPreferredSize(new Dimension(280, 48));
-
-        JPanel artThumb = new JPanel(new GridBagLayout()) {
-            @Override
-            protected void paintComponent(Graphics g) {
-                Graphics2D g2 = (Graphics2D) g.create();
-                g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
-                g2.setColor(Theme.BG_ELEVATED);
-                g2.fill(new java.awt.geom.RoundRectangle2D.Float(0, 0, getWidth(), getHeight(), 10, 10));
-                g2.setColor(Theme.BORDER_COLOR);
-                g2.draw(new java.awt.geom.RoundRectangle2D.Float(0, 0, getWidth() - 1, getHeight() - 1, 10, 10));
-                g2.dispose();
-                super.paintComponent(g);
-            }
-        };
-        artThumb.setPreferredSize(new Dimension(46, 46));
-        artThumb.setOpaque(false);
-        JLabel artIcon = new JLabel("🎵");
-        artIcon.setFont(new Font("Segoe UI Emoji", Font.PLAIN, 22));
-        artThumb.add(artIcon);
-
-        JPanel songDetails = new JPanel(new GridLayout(2, 1, 0, 2));
-        songDetails.setBackground(Theme.BG_CARD);
-        bottomTitleLabel = new JLabel("In attesa di riproduzione...");
-        bottomTitleLabel.setFont(Theme.FONT_BOLD);
-        bottomTitleLabel.setForeground(Theme.TEXT_PRIMARY);
-        bottomTitleLabel.setPreferredSize(new Dimension(210, 20));
-
-        bottomArtistLabel = new JLabel("SpotLite Standalone");
-        bottomArtistLabel.setFont(Theme.FONT_SMALL);
-        bottomArtistLabel.setForeground(Theme.TEXT_SECONDARY);
-
-        songDetails.add(bottomTitleLabel);
-        songDetails.add(bottomArtistLabel);
-
-        left.add(artThumb);
-        left.add(songDetails);
-
-        // Center: Controls + Progress
-        JPanel center = new JPanel(new BorderLayout());
-        center.setBackground(Theme.BG_CARD);
-
-        JPanel controls = new JPanel(new FlowLayout(FlowLayout.CENTER, 10, 0));
-        controls.setBackground(Theme.BG_CARD);
-
-        bottomShuffleBtn = Theme.createIconButton("🔀", 32, 32);
-        bottomShuffleBtn.setForeground(Theme.TEXT_MUTED);
-        bottomShuffleBtn.addActionListener(e -> engine.setShuffle(!engine.isShuffle()));
-
-        bottomPrevBtn = Theme.createIconButton("⏮", 34, 34);
-        bottomPrevBtn.setFont(new Font("Segoe UI Emoji", Font.PLAIN, 16));
-        bottomPrevBtn.addActionListener(e -> engine.prev());
-
-        bottomPlayBtn = new JButton("▶") {
-            @Override
-            protected void paintComponent(Graphics g) {
-                Graphics2D g2 = (Graphics2D) g.create();
-                g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
-                g2.setColor(getBackground());
-                g2.fillOval(0, 0, getWidth(), getHeight());
-                g2.dispose();
-                super.paintComponent(g);
-            }
-        };
-        bottomPlayBtn.setFont(new Font("Segoe UI Emoji", Font.BOLD, 17));
-        bottomPlayBtn.setForeground(Color.BLACK);
-        bottomPlayBtn.setBackground(Theme.SPOTIFY_GREEN);
-        bottomPlayBtn.setPreferredSize(new Dimension(42, 42));
-        bottomPlayBtn.setFocusPainted(false);
-        bottomPlayBtn.setContentAreaFilled(false);
-        bottomPlayBtn.setBorder(new EmptyBorder(0, 0, 0, 0));
-        bottomPlayBtn.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
-        bottomPlayBtn.addActionListener(e -> {
-            CompletableFuture.runAsync(() -> {
-                PlayResult res = engine.playPause();
-                SwingUtilities.invokeLater(() -> {
-                    if (!res.success()) {
-                        if (res.noDevice()) {
-                            showToast("⚠ " + res.message(), Theme.BG_ELEVATED, Theme.ACCENT_AMBER, 6);
-                        } else {
-                            showToast("❌ " + res.message(), new Color(60, 20, 20), Theme.ACCENT_RED, 5);
-                        }
-                    }
-                });
-            });
+        // Sinistra: copertina + titolo
+        JPanel left = Ui.transparent(new BorderLayout(12, 0));
+        left.setPreferredSize(new Dimension(300, 64));
+        barCover = new Ui.CoverView(60, 8);
+        barCover.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
+        barCover.addMouseListener(new MouseAdapter() {
+            @Override public void mouseClicked(MouseEvent e) { showPage("NOW"); }
         });
+        left.add(barCover, BorderLayout.WEST);
+        JPanel titles = Ui.transparent(new GridBagLayout());
+        GridBagConstraints gc = new GridBagConstraints();
+        gc.gridx = 0; gc.anchor = GridBagConstraints.WEST; gc.fill = GridBagConstraints.HORIZONTAL; gc.weightx = 1;
+        barTitle = Ui.label("Nessun brano", Theme.BODY_BOLD, Theme.TEXT);
+        barArtist = Ui.label("Scegli qualcosa da ascoltare", Theme.SMALL, Theme.TEXT_2);
+        Ui.shrinkable(barTitle);
+        Ui.shrinkable(barArtist);
+        titles.add(barTitle, gc);
+        gc.gridy = 1; gc.insets = new Insets(3, 0, 0, 0);
+        titles.add(barArtist, gc);
+        left.add(titles, BorderLayout.CENTER);
 
-        bottomNextBtn = Theme.createIconButton("⏭", 34, 34);
-        bottomNextBtn.setFont(new Font("Segoe UI Emoji", Font.PLAIN, 16));
-        bottomNextBtn.addActionListener(e -> engine.next());
-
-        bottomRepeatBtn = Theme.createIconButton("🔁", 32, 32);
-        bottomRepeatBtn.setForeground(Theme.TEXT_MUTED);
-        bottomRepeatBtn.addActionListener(e -> engine.setRepeat(!engine.isRepeat()));
-
-        controls.add(bottomShuffleBtn);
-        controls.add(bottomPrevBtn);
-        controls.add(bottomPlayBtn);
-        controls.add(bottomNextBtn);
-        controls.add(bottomRepeatBtn);
-
-        JPanel progressRow = new JPanel(new FlowLayout(FlowLayout.CENTER, 8, 2));
-        progressRow.setBackground(Theme.BG_CARD);
-        bottomTimeLabel = new JLabel("00:00 / 00:00");
-        bottomTimeLabel.setFont(Theme.FONT_SMALL);
-        bottomTimeLabel.setForeground(Theme.TEXT_SECONDARY);
-        bottomProgressBar = new JProgressBar(0, 100);
-        bottomProgressBar.setPreferredSize(new Dimension(320, 6));
-        bottomProgressBar.setForeground(Theme.SPOTIFY_GREEN);
-        bottomProgressBar.setBackground(new Color(50, 50, 50));
-        bottomProgressBar.setBorderPainted(false);
-        progressRow.add(bottomProgressBar);
-        progressRow.add(bottomTimeLabel);
-
-        center.add(controls, BorderLayout.NORTH);
-        center.add(progressRow, BorderLayout.SOUTH);
-
-        // Right: Device Selector Button + Volume Slider
-        JPanel right = new JPanel(new FlowLayout(FlowLayout.RIGHT, 8, 8));
-        right.setBackground(Theme.BG_CARD);
-        right.setPreferredSize(new Dimension(310, 48));
-
-        deviceSelectorBtn = Theme.createSecondaryButton("🎧 Connect ▾");
-        deviceSelectorBtn.setFont(Theme.FONT_SMALL);
-        deviceSelectorBtn.addActionListener(e -> showDeviceSelectionPopup(deviceSelectorBtn));
-
-        JLabel volIcon = new JLabel("🔊");
-        volIcon.setForeground(Theme.TEXT_SECONDARY);
-        int initialVol = (int) Math.round((engine.getVolume() / 65535.0) * 100.0);
-        bottomVolumeSlider = new JSlider(0, 100, Math.max(0, Math.min(100, initialVol)));
-        bottomVolumeSlider.setPreferredSize(new Dimension(90, 20));
-        bottomVolumeSlider.setBackground(Theme.BG_CARD);
-        bottomVolumeSlider.setForeground(Theme.SPOTIFY_GREEN);
-        bottomVolumeSlider.addChangeListener(e -> {
-            if (!bottomVolumeSlider.getValueIsAdjusting()) {
-                int val = bottomVolumeSlider.getValue();
-                engine.setVolume((int) ((val / 100.0) * 65535.0));
-            }
+        // Centro: controlli + barra
+        JPanel center = Ui.transparent(new BorderLayout(0, 4));
+        JPanel controls = Ui.transparent(new FlowLayout(FlowLayout.CENTER, 10, 0));
+        barShuffle = new Ui.IconButton(Icons.Type.SHUFFLE, 34, 18, "Riproduzione casuale");
+        barShuffle.addActionListener(e -> {
+            boolean s = !engine.isShuffle();
+            barShuffle.setActive(s);
+            run(() -> engine.setShuffle(s));
         });
+        barPrev = new Ui.IconButton(Icons.Type.PREV, 34, 20, "Precedente (Ctrl+←)");
+        barPrev.addActionListener(e -> run(engine::prev));
+        barPlay = new Ui.PlayButton(40, false);
+        barPlay.addActionListener(e -> togglePlay());
+        barNext = new Ui.IconButton(Icons.Type.NEXT, 34, 20, "Successivo (Ctrl+→)");
+        barNext.addActionListener(e -> run(engine::next));
+        barRepeat = new Ui.IconButton(Icons.Type.REPEAT, 34, 18, "Ripeti");
+        barRepeat.addActionListener(e -> {
+            boolean r = !engine.isRepeat();
+            barRepeat.setActive(r);
+            run(() -> engine.setRepeat(r));
+        });
+        for (Ui.IconButton b : new Ui.IconButton[]{barPrev, barNext}) b.setNormalColor(Theme.TEXT);
+        controls.add(barShuffle);
+        controls.add(barPrev);
+        controls.add(barPlay);
+        controls.add(barNext);
+        controls.add(barRepeat);
 
-        right.add(deviceSelectorBtn);
-        right.add(volIcon);
-        right.add(bottomVolumeSlider);
+        JPanel seekRow = Ui.transparent(new BorderLayout(8, 0));
+        barTime = Ui.label("0:00", Theme.SMALL, Theme.TEXT_2);
+        barTime.setHorizontalAlignment(SwingConstants.RIGHT);
+        barTime.setPreferredSize(new Dimension(44, 16));
+        barDuration = Ui.label("0:00", Theme.SMALL, Theme.TEXT_2);
+        barDuration.setPreferredSize(new Dimension(44, 16));
+        barSeek = new Ui.SeekBar(4);
+        barSeek.setOnDrag(f -> barTime.setText(Theme.formatDuration((long) (f * engine.getCurrentTrack().getDurationMs()) / 1000)));
+        barSeek.setOnCommit(f -> {
+            long dur = engine.getCurrentTrack().getDurationMs();
+            if (dur <= 0) return;
+            long target = (long) (f * dur);
+            barTime.setText(Theme.formatDuration(target / 1000));
+            run(() -> engine.seek(target));
+        });
+        seekRow.add(barTime, BorderLayout.WEST);
+        seekRow.add(barSeek, BorderLayout.CENTER);
+        seekRow.add(barDuration, BorderLayout.EAST);
+        JPanel seekWrap = Ui.transparent(new BorderLayout());
+        seekWrap.setBorder(new EmptyBorder(0, 0, 0, 0));
+        seekWrap.add(seekRow, BorderLayout.CENTER);
+        seekWrap.setMaximumSize(new Dimension(640, 20));
+
+        center.add(controls, BorderLayout.CENTER);
+        center.add(seekWrap, BorderLayout.SOUTH);
+
+        // Destra: dispositivo + volume
+        JPanel right = Ui.transparent(new FlowLayout(FlowLayout.RIGHT, 6, 14));
+        right.setPreferredSize(new Dimension(300, 64));
+        barDeviceLabel = Ui.label("", Theme.SMALL_BOLD, Theme.ACCENT);
+        barDevices = new Ui.IconButton(Icons.Type.DEVICES, 34, 18, "Dispositivi Spotify Connect");
+        barDevices.setShowDot(false);
+        barDevices.addActionListener(e -> showDevicePopup(barDevices));
+        barVolumeIcon = new Ui.IconButton(Icons.Type.VOLUME, 34, 18, "Disattiva/attiva audio");
+        barVolumeIcon.addActionListener(e -> {
+            int cur = (int) Math.round(barVolume.getValue() * 100);
+            int target = cur > 0 ? 0 : Math.max(10, volumeBeforeMute);
+            if (cur > 0) volumeBeforeMute = cur;
+            barVolume.setValue(target / 100.0);
+            updateVolumeIcon(target);
+            run(() -> engine.setVolume((int) (target / 100.0 * 65535)));
+        });
+        barVolume = new Ui.SeekBar(4);
+        barVolume.setPreferredSize(new Dimension(110, 18));
+        barVolume.setOnDrag(f -> updateVolumeIcon((int) Math.round(f * 100)));
+        barVolume.setOnCommit(f -> {
+            int pct = (int) Math.round(f * 100);
+            updateVolumeIcon(pct);
+            run(() -> engine.setVolume((int) (pct / 100.0 * 65535)));
+        });
+        right.add(barDeviceLabel);
+        right.add(barDevices);
+        right.add(barVolumeIcon);
+        right.add(barVolume);
 
         bar.add(left, BorderLayout.WEST);
         bar.add(center, BorderLayout.CENTER);
@@ -484,1539 +495,1640 @@ public class SpotLiteGuiApp extends JFrame implements SpotifyEngine.EngineListen
         return bar;
     }
 
-    private void showDeviceSelectionPopup(Component invoker) {
-        JPopupMenu menu = new JPopupMenu();
-        menu.setBackground(Theme.BG_CARD);
-        menu.setBorder(BorderFactory.createLineBorder(Theme.BORDER_LIGHT, 1));
+    private void updateVolumeIcon(int pct) {
+        barVolumeIcon.setAltType(pct <= 0 ? Icons.Type.VOLUME_MUTE : null);
+    }
 
-        JLabel titleItem = new JLabel("  DISPOSITIVI SPOTIFY CONNECT");
-        titleItem.setFont(Theme.FONT_BOLD);
-        titleItem.setForeground(Theme.TEXT_MUTED);
-        titleItem.setBorder(new EmptyBorder(6, 8, 4, 8));
-        menu.add(titleItem);
-        menu.addSeparator();
+    private void showDevicePopup(Component invoker) {
+        JPopupMenu menu = new JPopupMenu();
+        menu.setBorder(BorderFactory.createCompoundBorder(
+                BorderFactory.createLineBorder(Theme.OUTLINE), new EmptyBorder(6, 0, 6, 0)));
+        JLabel title = Ui.overline("Riproduci su");
+        title.setBorder(new EmptyBorder(4, 14, 6, 14));
+        menu.add(title);
 
         List<SpotifyDevice> devs = engine.getAvailableDevices();
-        String currentDevId = engine.getActiveDeviceId();
-
+        String currentId = engine.getActiveDeviceId();
         if (devs.isEmpty()) {
-            JMenuItem emptyItem = new JMenuItem("Nessun dispositivo rilevato (apri Web Player o Spotify)");
-            emptyItem.setEnabled(false);
-            emptyItem.setForeground(Theme.TEXT_MUTED);
-            emptyItem.setBackground(Theme.BG_CARD);
-            menu.add(emptyItem);
-        } else {
-            for (SpotifyDevice d : devs) {
-                boolean isCurrent = (currentDevId != null && currentDevId.equalsIgnoreCase(d.id())) || d.isActive();
-                boolean isNative = d.name().toLowerCase().contains("native") || d.name().toLowerCase().contains("spotlite");
-                String prefix = isCurrent ? "● [ATTIVO] " : "○ ";
-                String tag = isNative ? " 🟢 [NATIVO AUDIO LOCALE]" : "";
-                String icon = isNative ? "🔊 " : (d.type().equalsIgnoreCase("Computer") ? "💻 " : (d.type().equalsIgnoreCase("Smartphone") ? "📱 " : "🔊 "));
-                JMenuItem item = new JMenuItem(prefix + icon + d.name() + " (" + d.type() + ")" + tag);
-                item.setFont(isCurrent ? Theme.FONT_BOLD : Theme.FONT_BODY);
-                item.setForeground(isCurrent ? Theme.SPOTIFY_GREEN : (isNative ? new Color(130, 240, 160) : Theme.TEXT_PRIMARY));
-                item.setBackground(Theme.BG_CARD);
-                item.addActionListener(ev -> {
-                    showToast("Trasferimento riproduzione su " + d.name() + "...", Theme.BG_ELEVATED, Theme.TEXT_PRIMARY, 2);
-                    CompletableFuture.runAsync(() -> {
-                        boolean ok = engine.transferPlayback(d.id());
-                        SwingUtilities.invokeLater(() -> {
-                            if (ok) {
-                                showToast("✔ Riproduzione trasferita su " + d.name(), Theme.BG_CARD_ACTIVE, Theme.SPOTIFY_GREEN, 3);
-                            } else {
-                                showToast("⚠ Trasferimento fallito a " + d.name(), Theme.BG_ELEVATED, Theme.ACCENT_AMBER, 4);
-                            }
-                        });
-                    });
-                });
-                menu.add(item);
-            }
+            JMenuItem empty = new JMenuItem("Nessun dispositivo: apri il Web Player o Spotify");
+            empty.setEnabled(false);
+            menu.add(empty);
         }
-
+        for (SpotifyDevice d : devs) {
+            boolean current = d.id().equalsIgnoreCase(currentId) || d.isActive();
+            JMenuItem item = new JMenuItem(d.name() + "   ·   " + d.type());
+            item.setIcon(Icons.of(deviceIcon(d.type()), 18, current ? Theme.ACCENT : Theme.TEXT_2));
+            item.setForeground(current ? Theme.ACCENT : Theme.TEXT);
+            item.setFont(current ? Theme.BODY_BOLD : Theme.BODY);
+            item.setBorder(new EmptyBorder(8, 12, 8, 18));
+            item.addActionListener(ev -> transferTo(d));
+            menu.add(item);
+        }
         menu.addSeparator();
-
-        JMenuItem webPlayerItem = new JMenuItem("🌐 Apri Web Connect Player (Browser)");
-        webPlayerItem.setFont(Theme.FONT_BODY);
-        webPlayerItem.setForeground(Theme.TEXT_PRIMARY);
-        webPlayerItem.setBackground(Theme.BG_CARD);
-        webPlayerItem.addActionListener(ev -> engine.openWebConnectPlayer());
-        menu.add(webPlayerItem);
-
-        JMenuItem spotifyDesktopItem = new JMenuItem("📱 Avvia Spotify Desktop Ufficiale");
-        spotifyDesktopItem.setFont(Theme.FONT_BODY);
-        spotifyDesktopItem.setForeground(Theme.TEXT_PRIMARY);
-        spotifyDesktopItem.setBackground(Theme.BG_CARD);
-        spotifyDesktopItem.addActionListener(ev -> engine.openSpotifyDesktop());
-        menu.add(spotifyDesktopItem);
-
-        JMenuItem refreshItem = new JMenuItem("🔄 Aggiorna Dispositivi");
-        refreshItem.setFont(Theme.FONT_BODY);
-        refreshItem.setForeground(Theme.TEXT_SECONDARY);
-        refreshItem.setBackground(Theme.BG_CARD);
-        refreshItem.addActionListener(ev -> {
-            String token = engine.getAccessToken();
-            if (token != null) {
-                CompletableFuture.runAsync(() -> {
-                    engine.ensureActiveDeviceId(token);
-                    SwingUtilities.invokeLater(() -> showToast("Elenco dispositivi aggiornato", Theme.BG_ELEVATED, Theme.TEXT_PRIMARY, 2));
-                });
-            }
-        });
-        menu.add(refreshItem);
-
-        menu.show(invoker, 0, -menu.getPreferredSize().height);
+        JMenuItem web = new JMenuItem("Avvia Web Player in background");
+        web.setIcon(Icons.of(Icons.Type.EXTERNAL, 16, Theme.TEXT_2));
+        web.setBorder(new EmptyBorder(7, 12, 7, 18));
+        web.addActionListener(ev -> run(engine::openWebConnectPlayer));
+        menu.add(web);
+        JMenuItem desktop = new JMenuItem("Apri Spotify Desktop");
+        desktop.setIcon(Icons.of(Icons.Type.COMPUTER, 16, Theme.TEXT_2));
+        desktop.setBorder(new EmptyBorder(7, 12, 7, 18));
+        desktop.addActionListener(ev -> engine.openSpotifyDesktop());
+        menu.add(desktop);
+        JMenuItem refresh = new JMenuItem("Aggiorna elenco");
+        refresh.setIcon(Icons.of(Icons.Type.REFRESH, 16, Theme.TEXT_2));
+        refresh.setBorder(new EmptyBorder(7, 12, 7, 18));
+        refresh.addActionListener(ev -> refreshDeviceList(true));
+        menu.add(refresh);
+        menu.show(invoker, invoker.getWidth() - menu.getPreferredSize().width, -menu.getPreferredSize().height - 6);
     }
 
-    // --- Tab 1: Now Playing Panel ---
+    private static Icons.Type deviceIcon(String type) {
+        if (type == null) return Icons.Type.SPEAKER;
+        String t = type.toLowerCase(Locale.ROOT);
+        if (t.contains("computer")) return Icons.Type.COMPUTER;
+        if (t.contains("smartphone") || t.contains("tablet")) return Icons.Type.PHONE;
+        return Icons.Type.SPEAKER;
+    }
 
-    private JPanel createNowPlayingPanel() {
-        JPanel outer = new JPanel(new BorderLayout());
-        outer.setBackground(Theme.BG_DARK);
-        outer.setBorder(new EmptyBorder(16, 20, 16, 20));
-
-        JPanel card = Theme.createCardPanel();
-        card.setLayout(new BoxLayout(card, BoxLayout.Y_AXIS));
-
-        JPanel topInfo = new JPanel(new FlowLayout(FlowLayout.LEFT, 20, 0));
-        topInfo.setBackground(Theme.BG_CARD);
-
-        JPanel artBox = new JPanel(new GridBagLayout());
-        artBox.setPreferredSize(new Dimension(140, 140));
-        artBox.setBackground(new Color(32, 32, 32));
-        artBox.setBorder(BorderFactory.createLineBorder(Theme.BORDER_COLOR, 1));
-        JLabel artIcon = new JLabel("♫");
-        artIcon.setFont(new Font("Segoe UI", Font.BOLD, 54));
-        artIcon.setForeground(Theme.SPOTIFY_GREEN);
-        artBox.add(artIcon);
-
-        JPanel textStack = new JPanel(new GridLayout(4, 1, 0, 4));
-        textStack.setBackground(Theme.BG_CARD);
-        JLabel tag = new JLabel("BRANO IN RIPRODUZIONE");
-        tag.setFont(Theme.FONT_SMALL);
-        tag.setForeground(Theme.SPOTIFY_GREEN);
-        npTitleLabel = new JLabel("Nessun brano in streaming");
-        npTitleLabel.setFont(new Font("Segoe UI", Font.BOLD, 22));
-        npTitleLabel.setForeground(Theme.TEXT_PRIMARY);
-        npArtistLabel = new JLabel("Connettiti tramite Spotify Connect o effettua il Login");
-        npArtistLabel.setFont(Theme.FONT_HEADING);
-        npArtistLabel.setForeground(Theme.TEXT_SECONDARY);
-        npAlbumLabel = new JLabel("SpotLite Audio Engine");
-        npAlbumLabel.setFont(Theme.FONT_BODY);
-        npAlbumLabel.setForeground(Theme.TEXT_MUTED);
-
-        textStack.add(tag);
-        textStack.add(npTitleLabel);
-        textStack.add(npArtistLabel);
-        textStack.add(npAlbumLabel);
-
-        topInfo.add(artBox);
-        topInfo.add(textStack);
-
-        JPanel seekRow = new JPanel(new BorderLayout(8, 0));
-        seekRow.setBackground(Theme.BG_CARD);
-        seekRow.setBorder(new EmptyBorder(14, 0, 6, 0));
-
-        npTimeLabel = new JLabel("00:00 / 00:00");
-        npTimeLabel.setFont(Theme.FONT_BODY);
-        npTimeLabel.setForeground(Theme.TEXT_SECONDARY);
-
-        npSeekSlider = new JSlider(0, 1000, 0);
-        npSeekSlider.setBackground(Theme.BG_CARD);
-        npSeekSlider.setForeground(Theme.SPOTIFY_GREEN);
-        npSeekSlider.addChangeListener(e -> {
-            if (npSeekSlider.getValueIsAdjusting()) {
-                isUserSeeking = true;
-            } else if (isUserSeeking) {
-                isUserSeeking = false;
-                long durMs = engine.getCurrentTrack().getDurationMs();
-                if (durMs > 0) {
-                    long targetMs = (long) ((npSeekSlider.getValue() / 1000.0) * durMs);
-                    engine.seek(targetMs);
-                }
-            }
+    private void transferTo(SpotifyDevice d) {
+        toast("Trasferimento su " + d.name() + "…", Theme.TEXT_2);
+        actions.submit(() -> {
+            boolean ok = engine.transferPlayback(d.id());
+            toast(ok ? "Riproduzione su " + d.name() : "Trasferimento non riuscito su " + d.name(), ok ? Theme.ACCENT : Theme.WARNING);
+            SwingUtilities.invokeLater(this::refreshDevices);
         });
-        seekRow.add(npSeekSlider, BorderLayout.CENTER);
-        seekRow.add(npTimeLabel, BorderLayout.EAST);
+    }
 
-        JPanel bigControls = new JPanel(new FlowLayout(FlowLayout.CENTER, 14, 8));
-        bigControls.setBackground(Theme.BG_CARD);
-
-        npShuffleBtn = Theme.createSecondaryButton("🔀 Casuale");
-        npShuffleBtn.addActionListener(e -> engine.setShuffle(!engine.isShuffle()));
-
-        JButton prevBtn = Theme.createSecondaryButton("⏮ Precedente");
-        prevBtn.addActionListener(e -> engine.prev());
-
-        npPlayBtn = Theme.createPrimaryButton(" ▶ Riproduci ");
-        npPlayBtn.setFont(new Font("Segoe UI", Font.BOLD, 15));
-        npPlayBtn.addActionListener(e -> {
-            CompletableFuture.runAsync(() -> {
-                PlayResult res = engine.playPause();
-                SwingUtilities.invokeLater(() -> {
-                    if (!res.success()) {
-                        if (res.noDevice()) {
-                            showToast("⚠ " + res.message(), Theme.BG_ELEVATED, Theme.ACCENT_AMBER, 6);
-                        } else {
-                            showToast("❌ " + res.message(), new Color(60, 20, 20), Theme.ACCENT_RED, 5);
-                        }
-                    }
-                });
+    private void refreshDeviceList(boolean notify) {
+        String token = engine.getAccessToken();
+        if (token == null) {
+            toast("Accedi a Spotify per vedere i dispositivi", Theme.WARNING);
+            return;
+        }
+        actions.submit(() -> {
+            engine.ensureActiveDeviceId(token);
+            SwingUtilities.invokeLater(() -> {
+                refreshDevices();
+                if (notify) toastLayer.show("Elenco dispositivi aggiornato", Theme.TEXT_2);
             });
         });
-
-        JButton nextBtn = Theme.createSecondaryButton("Successivo ⏭");
-        nextBtn.addActionListener(e -> engine.next());
-
-        npRepeatBtn = Theme.createSecondaryButton("🔁 Ripeti");
-        npRepeatBtn.addActionListener(e -> engine.setRepeat(!engine.isRepeat()));
-
-        bigControls.add(npShuffleBtn);
-        bigControls.add(prevBtn);
-        bigControls.add(npPlayBtn);
-        bigControls.add(nextBtn);
-        bigControls.add(npRepeatBtn);
-
-        npWrappedBadge = new JPanel(new FlowLayout(FlowLayout.CENTER, 8, 8));
-        npWrappedBadge.setBackground(new Color(28, 44, 32));
-        npWrappedBadge.setBorder(BorderFactory.createLineBorder(Theme.SPOTIFY_GREEN, 1, true));
-        npWrappedText = new JLabel("✨ SPOTIFY WRAPPED: In attesa di riproduzione...");
-        npWrappedText.setFont(Theme.FONT_BOLD);
-        npWrappedText.setForeground(Theme.SPOTIFY_GREEN);
-        npWrappedBadge.add(npWrappedText);
-
-        JPanel statCards = new JPanel(new GridLayout(1, 3, 14, 0));
-        statCards.setBackground(Theme.BG_CARD);
-        statCards.setBorder(new EmptyBorder(14, 0, 8, 0));
-
-        statCompletedLabel = new JLabel("0");
-        statCompletedLabel.setFont(Theme.FONT_TITLE);
-        statCompletedLabel.setForeground(Theme.SPOTIFY_GREEN);
-        statCards.add(createMiniStatBox("Brani Completati", statCompletedLabel, "Sessione attiva"));
-
-        statListeningTimeLabel = new JLabel("0 min");
-        statListeningTimeLabel.setFont(Theme.FONT_TITLE);
-        statListeningTimeLabel.setForeground(Theme.SPOTIFY_GREEN);
-        statCards.add(createMiniStatBox("Tempo di Ascolto", statListeningTimeLabel, "In tempo reale"));
-
-        statDeviceLabel = new JLabel(engine.getConfig().getDeviceName());
-        statDeviceLabel.setFont(Theme.FONT_SUBHEADING);
-        statDeviceLabel.setForeground(Theme.TEXT_PRIMARY);
-        statCards.add(createMiniStatBox("Dispositivo Connect", statDeviceLabel, engine.getConfig().getBitrate() + " kbps Vorbis"));
-
-        visualizerLabel = new JLabel("░ ░ ░ ░ ░ ░ ░ ░ ░ ░ ░ ░ ░ ░ ░ ░ ░ ░ ░ ░ ░ ░ ░ ░ ░ ░ ░ ░ ░ ░ ░ ░", SwingConstants.CENTER);
-        visualizerLabel.setFont(new Font("Monospaced", Font.BOLD, 15));
-        visualizerLabel.setForeground(Theme.TEXT_MUTED);
-        visualizerLabel.setBorder(new EmptyBorder(10, 0, 4, 0));
-
-        card.add(topInfo);
-        card.add(seekRow);
-        card.add(bigControls);
-        card.add(Box.createVerticalStrut(10));
-        card.add(npWrappedBadge);
-        card.add(statCards);
-        card.add(visualizerLabel);
-
-        outer.add(new JScrollPane(card), BorderLayout.CENTER);
-        return outer;
     }
 
-    private JPanel createMiniStatBox(String title, JLabel valueLabel, String subtitle) {
-        JPanel p = new JPanel(new GridLayout(3, 1, 0, 2));
-        p.setBackground(new Color(30, 30, 30));
-        p.setBorder(BorderFactory.createCompoundBorder(
-                BorderFactory.createLineBorder(Theme.BORDER_COLOR, 1, true),
-                new EmptyBorder(8, 12, 8, 12)
-        ));
-        JLabel t = new JLabel(title);
-        t.setFont(Theme.FONT_SMALL);
-        t.setForeground(Theme.TEXT_SECONDARY);
-        JLabel s = new JLabel(subtitle);
-        s.setFont(new Font("Segoe UI", Font.PLAIN, 10));
-        s.setForeground(Theme.TEXT_MUTED);
+    // =====================================================================================
+    // Pagina: In riproduzione
+    // =====================================================================================
 
-        p.add(t);
-        p.add(valueLabel);
-        p.add(s);
-        return p;
+    private JComponent buildNowPlayingPage() {
+        JPanel page = Ui.transparent(new GridBagLayout());
+        page.setBorder(new EmptyBorder(36, 44, 30, 44));
+
+        npCover = new Ui.CoverView(380, 18);
+        npCover.setMinimumSize(new Dimension(200, 200));
+        npCover.setShadow(true);
+        npCover.setOnLoaded(() -> ambient.setTarget(ImageCache.dominantColor(npCover.getImage(), Theme.SURFACE_HIGH)));
+
+        JPanel info = Ui.transparent(new GridBagLayout());
+        GridBagConstraints c = new GridBagConstraints();
+        c.gridx = 0; c.anchor = GridBagConstraints.WEST; c.fill = GridBagConstraints.HORIZONTAL; c.weightx = 1;
+
+        npContext = Ui.overline("In riproduzione");
+        npTitle = Ui.label("Nessun brano in riproduzione", Theme.font(Font.BOLD, 40), Theme.TEXT);
+        npArtist = Ui.label("Avvia un brano dalla Libreria o dalla Ricerca", Theme.font(Font.PLAIN, 19), Theme.TEXT_2);
+        npAlbum = Ui.label("", Theme.BODY, Theme.TEXT_2);
+        npAlbum.setIcon(Icons.of(Icons.Type.MUSIC, 16, Theme.TEXT_3));
+        npAlbum.setIconTextGap(8);
+        npWrapped = new Ui.StatusPill();
+        npWrapped.set("Wrapped: in attesa di riproduzione", Theme.TEXT_2);
+        for (JLabel l : new JLabel[]{npContext, npTitle, npArtist, npAlbum}) Ui.shrinkable(l);
+
+        c.gridy = 0; info.add(npContext, c);
+        c.gridy = 1; c.insets = new Insets(8, 0, 0, 0); info.add(npTitle, c);
+        c.gridy = 2; c.insets = new Insets(6, 0, 0, 0); info.add(npArtist, c);
+        c.gridy = 3; c.insets = new Insets(14, 0, 0, 0); info.add(npAlbum, c);
+        JPanel pillRow = Ui.transparent(new FlowLayout(FlowLayout.LEFT, 0, 0));
+        pillRow.add(npWrapped);
+        c.gridy = 4; c.insets = new Insets(18, 0, 0, 0); info.add(pillRow, c);
+
+        JPanel stats = Ui.transparent(new GridLayout(1, 3, 12, 0));
+        npStatTracks = new Ui.StatCard(Icons.Type.CHECK, Theme.ACCENT, "Brani convalidati", "0", "In questa sessione");
+        npStatMinutes = new Ui.StatCard(Icons.Type.WRAPPED, Theme.INFO, "Tempo di ascolto", "0 min", "In questa sessione");
+        npStatDevice = new Ui.StatCard(Icons.Type.DEVICES, Theme.WARNING, "Dispositivo", "—", "Spotify Connect");
+        stats.add(npStatTracks);
+        stats.add(npStatMinutes);
+        stats.add(npStatDevice);
+        c.gridy = 5; c.insets = new Insets(28, 0, 0, 0); info.add(stats, c);
+
+        JPanel actionsRow = Ui.transparent(new FlowLayout(FlowLayout.LEFT, 0, 0));
+        Ui.PillButton pick = new Ui.PillButton("Scegli dispositivo", Icons.Type.DEVICES, Ui.PillStyle.SECONDARY);
+        pick.addActionListener(e -> showDevicePopup(pick));
+        Ui.PillButton lib = new Ui.PillButton("Apri la libreria", Icons.Type.LIBRARY, Ui.PillStyle.GHOST);
+        lib.addActionListener(e -> showPage("LIBRARY"));
+        actionsRow.add(pick);
+        actionsRow.add(Box.createHorizontalStrut(8));
+        actionsRow.add(lib);
+        c.gridy = 6; c.insets = new Insets(20, 0, 0, 0); info.add(actionsRow, c);
+
+        GridBagConstraints p = new GridBagConstraints();
+        p.gridx = 0; p.gridy = 0; p.anchor = GridBagConstraints.CENTER; p.insets = new Insets(0, 0, 0, 40);
+        page.add(npCover, p);
+        p.gridx = 1; p.weightx = 1; p.fill = GridBagConstraints.HORIZONTAL; p.insets = new Insets(0, 0, 0, 0);
+        page.add(info, p);
+
+        // Adatta la copertina alla finestra
+        page.addComponentListener(new ComponentAdapter() {
+            @Override public void componentResized(ComponentEvent e) {
+                int size = Math.max(220, Math.min(420, Math.min(page.getHeight() - 70, (int) (page.getWidth() * 0.38))));
+                Dimension d = new Dimension(size, size);
+                if (!d.equals(npCover.getPreferredSize())) {
+                    npCover.setPreferredSize(d);
+                    npCover.setMinimumSize(d);
+                    page.revalidate();
+                }
+                int titleSize = page.getWidth() > 1100 ? 40 : 32;
+                npTitle.setFont(Theme.font(Font.BOLD, titleSize));
+            }
+        });
+        return page;
     }
 
-    // --- Tab 2: Playlists Panel (PROBLEMA 1 RISOLTO) ---
+    // =====================================================================================
+    // Pagina: Libreria
+    // =====================================================================================
 
-    private JPanel createPlaylistsPanel() {
-        JPanel outer = new JPanel(new BorderLayout(14, 0));
-        outer.setBackground(Theme.BG_DARK);
-        outer.setBorder(new EmptyBorder(14, 18, 14, 18));
+    private JComponent buildLibraryPage() {
+        JPanel page = Ui.transparent(new BorderLayout(20, 0));
+        page.setBorder(new EmptyBorder(28, 28, 16, 28));
 
-        // Left Sidebar: Playlists List
-        JPanel left = new JPanel(new BorderLayout(0, 8));
-        left.setBackground(Theme.BG_DARK);
+        // Colonna playlist
+        JPanel left = Ui.transparent(new BorderLayout(0, 12));
         left.setPreferredSize(new Dimension(300, 0));
+        JPanel head = Ui.transparent(new BorderLayout());
+        head.add(Ui.label("La tua libreria", Theme.H2, Theme.TEXT), BorderLayout.WEST);
+        Ui.IconButton refresh = new Ui.IconButton(Icons.Type.REFRESH, 32, 18, "Ricarica playlist");
+        refresh.addActionListener(e -> reloadPlaylists());
+        head.add(refresh, BorderLayout.EAST);
 
-        JPanel leftHeader = new JPanel(new BorderLayout());
-        leftHeader.setBackground(Theme.BG_DARK);
-        JLabel plTitle = new JLabel("Le Mie Playlist Create");
-        plTitle.setFont(Theme.FONT_HEADING);
-        JButton refreshBtn = Theme.createSecondaryButton("↻ Ricarica");
-        refreshBtn.addActionListener(e -> reloadPlaylists());
-        leftHeader.add(plTitle, BorderLayout.WEST);
-        leftHeader.add(refreshBtn, BorderLayout.EAST);
+        playlistFilter = new Ui.TextInput("Filtra playlist", Icons.Type.SEARCH, true);
+        playlistFilter.getDocument().addDocumentListener(docListener(this::filterPlaylists));
+        JPanel top = Ui.transparent(new BorderLayout(0, 12));
+        top.add(head, BorderLayout.NORTH);
+        top.add(playlistFilter, BorderLayout.SOUTH);
 
-        playlistFilterField = new JTextField();
-        playlistFilterField.putClientProperty("JTextField.placeholderText", "Filtra tra le tue playlist...");
-        playlistFilterField.getDocument().addDocumentListener(new DocumentListener() {
-            public void insertUpdate(DocumentEvent e) { filterLocalPlaylists(); }
-            public void removeUpdate(DocumentEvent e) { filterLocalPlaylists(); }
-            public void changedUpdate(DocumentEvent e) { filterLocalPlaylists(); }
+        playlistList = new JList<>(playlistModel);
+        playlistList.setOpaque(false);
+        playlistList.setBackground(new Color(0, 0, 0, 0));
+        playlistList.setFixedCellHeight(64);
+        playlistList.setCellRenderer(new PlaylistCellRenderer());
+        playlistList.addListSelectionListener(e -> {
+            if (!e.getValueIsAdjusting() && playlistList.getSelectedValue() != null) {
+                loadPlaylistTracks(playlistList.getSelectedValue());
+            }
         });
-
-        playlistCounterLabel = new JLabel("0 playlist");
-        playlistCounterLabel.setFont(Theme.FONT_SMALL);
-        playlistCounterLabel.setForeground(Theme.TEXT_SECONDARY);
-
-        playlistJList = new JList<>(playlistListModel);
-        playlistJList.setBackground(Theme.BG_CARD);
-        playlistJList.setForeground(Theme.TEXT_PRIMARY);
-        playlistJList.setSelectionBackground(Theme.BG_CARD_ACTIVE);
-        playlistJList.setCellRenderer((list, value, index, isSelected, cellHasFocus) -> {
-            JPanel p = new JPanel(new GridLayout(2, 1, 0, 2));
-            p.setBackground(isSelected ? Theme.BG_CARD_ACTIVE : Theme.BG_CARD);
-            p.setBorder(new EmptyBorder(6, 10, 6, 10));
-
-            String titlePrefix = value.isCollaborative() ? "👥 " : "🎵 ";
-            JLabel name = new JLabel(titlePrefix + value.name());
-            name.setFont(Theme.FONT_BOLD);
-            name.setForeground(isSelected ? Theme.SPOTIFY_GREEN : Theme.TEXT_PRIMARY);
-
-            String info = value.totalTracks() + " brani";
-            if (value.isCollaborative()) info += " • Collaborativa";
-            JLabel tracks = new JLabel(info);
-            tracks.setFont(Theme.FONT_SMALL);
-            tracks.setForeground(Theme.TEXT_SECONDARY);
-
-            p.add(name);
-            p.add(tracks);
-            return p;
-        });
-
-        playlistJList.addListSelectionListener(e -> {
-            if (!e.getValueIsAdjusting()) {
-                UserPlaylist pl = playlistJList.getSelectedValue();
-                if (pl != null) {
-                    loadPlaylistTracks(pl);
+        playlistList.addMouseMotionListener(new MouseMotionAdapter() {
+            @Override public void mouseMoved(MouseEvent e) {
+                int idx = playlistList.locationToIndex(e.getPoint());
+                if (idx != hoverPlaylist) {
+                    hoverPlaylist = idx;
+                    playlistList.repaint();
                 }
             }
         });
-
-        left.add(leftHeader, BorderLayout.NORTH);
-        JPanel listWrap = new JPanel(new BorderLayout(0, 6));
-        listWrap.setBackground(Theme.BG_DARK);
-        listWrap.add(playlistFilterField, BorderLayout.NORTH);
-        listWrap.add(new JScrollPane(playlistJList), BorderLayout.CENTER);
-        listWrap.add(playlistCounterLabel, BorderLayout.SOUTH);
-        left.add(listWrap, BorderLayout.CENTER);
-
-        // Right Table: Tracks of selected playlist
-        JPanel right = new JPanel(new BorderLayout(0, 10));
-        right.setBackground(Theme.BG_DARK);
-
-        JPanel rightHeader = new JPanel(new BorderLayout());
-        rightHeader.setBackground(Theme.BG_DARK);
-        playlistHeaderLabel = new JLabel("Seleziona una playlist dall'elenco a sinistra");
-        playlistHeaderLabel.setFont(Theme.FONT_HEADING);
-        JButton playAllBtn = Theme.createPrimaryButton("▶ Riproduci Playlist");
-        playAllBtn.addActionListener(e -> {
-            if (selectedPlaylist != null) {
-                showToast("▶ Avvio riproduzione playlist: " + selectedPlaylist.name() + "...", Theme.BG_ELEVATED, Theme.TEXT_PRIMARY, 2);
-                CompletableFuture.runAsync(() -> {
-                    PlayResult res = engine.playPlaylist(selectedPlaylist.uri(), currentPlaylistTracks);
-                    SwingUtilities.invokeLater(() -> {
-                        if (res.success()) {
-                            showToast("▶ " + res.message(), Theme.BG_CARD_ACTIVE, Theme.SPOTIFY_GREEN, 4);
-                        } else if (res.noDevice()) {
-                            showToast("⚠ " + res.message(), Theme.BG_ELEVATED, Theme.ACCENT_AMBER, 6);
-                        } else {
-                            showToast("❌ " + res.message(), new Color(60, 20, 20), Theme.ACCENT_RED, 6);
-                        }
-                    });
-                });
-            }
+        playlistList.addMouseListener(new MouseAdapter() {
+            @Override public void mouseExited(MouseEvent e) { hoverPlaylist = -1; playlistList.repaint(); }
         });
-        rightHeader.add(playlistHeaderLabel, BorderLayout.WEST);
-        rightHeader.add(playAllBtn, BorderLayout.EAST);
+        playlistCount = Ui.label("", Theme.SMALL, Theme.TEXT_3);
 
-        String[] cols = {"#", "Titolo", "Artista", "Album", "Durata", "Azione"};
-        playlistTracksModel = new DefaultTableModel(cols, 0) {
-            @Override public boolean isCellEditable(int row, int col) { return col == 5; }
-        };
-        playlistTracksTable = new JTable(playlistTracksModel);
-        playlistTracksTable.setRowHeight(34);
-        setupTableStyles(playlistTracksTable);
+        left.add(top, BorderLayout.NORTH);
+        left.add(Theme.scroll(playlistList), BorderLayout.CENTER);
+        left.add(playlistCount, BorderLayout.SOUTH);
 
-        playlistTracksTable.getColumn("Azione").setCellRenderer((table, value, isSelected, hasFocus, row, column) -> {
-            String playingUri = engine.getCurrentTrack().getUri();
-            boolean isThisRowPlaying = false;
-            if (row >= 0 && row < currentPlaylistTracks.size() && playingUri != null && !playingUri.isBlank()) {
-                isThisRowPlaying = playingUri.equalsIgnoreCase(currentPlaylistTracks.get(row).uri()) &&
-                        engine.getPlaybackState() == PlaybackState.PLAYING;
-            }
-
-            if (isThisRowPlaying) {
-                return Theme.createPillBadge("🔊 IN ONDA", new Color(25, 75, 40), Theme.SPOTIFY_GREEN);
-            } else {
-                JButton btn = Theme.createPrimaryButton("▶ Riproduci");
-                btn.setPreferredSize(new Dimension(86, 26));
-                btn.setFont(Theme.FONT_SMALL);
-                return btn;
-            }
+        // Dettaglio playlist
+        JPanel right = Ui.transparent(new BorderLayout(0, 16));
+        JPanel header = Ui.transparent(new BorderLayout(22, 0));
+        plCover = new Ui.CoverView(150, 12);
+        header.add(plCover, BorderLayout.WEST);
+        JPanel headerText = Ui.transparent(new GridBagLayout());
+        GridBagConstraints c = new GridBagConstraints();
+        c.gridx = 0; c.anchor = GridBagConstraints.SOUTHWEST; c.fill = GridBagConstraints.HORIZONTAL; c.weightx = 1;
+        c.gridy = 0; c.weighty = 1; headerText.add(Box.createGlue(), c);
+        c.weighty = 0;
+        c.gridy = 1; headerText.add(Ui.overline("Playlist"), c);
+        plName = Ui.shrinkable(Ui.label("Seleziona una playlist", Theme.font(Font.BOLD, 30), Theme.TEXT));
+        c.gridy = 2; c.insets = new Insets(4, 0, 0, 0); headerText.add(plName, c);
+        plInfo = Ui.shrinkable(Ui.label("Le tue playlist compaiono a sinistra", Theme.BODY, Theme.TEXT_2));
+        c.gridy = 3; headerText.add(plInfo, c);
+        plPlayAll = new Ui.PillButton("Riproduci", Icons.Type.PLAY, Ui.PillStyle.PRIMARY);
+        plPlayAll.setEnabled(false);
+        plPlayAll.addActionListener(e -> {
+            if (selectedPlaylist == null) return;
+            UserPlaylist pl = selectedPlaylist;
+            List<SearchResultItem> tracks = plTracksModel.getTracks();
+            runPlay(() -> engine.playPlaylist(pl.uri(), tracks));
         });
+        JPanel btnRow = Ui.transparent(new FlowLayout(FlowLayout.LEFT, 0, 0));
+        btnRow.add(plPlayAll);
+        c.gridy = 4; c.insets = new Insets(14, 0, 0, 0); headerText.add(btnRow, c);
+        header.add(headerText, BorderLayout.CENTER);
 
-        playlistTracksTable.addMouseListener(new java.awt.event.MouseAdapter() {
-            @Override public void mouseClicked(java.awt.event.MouseEvent e) {
-                int row = playlistTracksTable.getSelectedRow();
-                int col = playlistTracksTable.getSelectedColumn();
-                if (row >= 0 && row < currentPlaylistTracks.size() && (e.getClickCount() >= 2 || col == 5)) {
-                    SearchResultItem item = currentPlaylistTracks.get(row);
-                    showToast("▶ Avvio riproduzione: " + item.title() + "...", Theme.BG_ELEVATED, Theme.TEXT_PRIMARY, 2);
-                    CompletableFuture.runAsync(() -> {
-                        String plUri = (selectedPlaylist != null) ? selectedPlaylist.uri() : null;
-                        PlayResult res = engine.playTrackInPlaylist(item, plUri, row, currentPlaylistTracks);
-                        SwingUtilities.invokeLater(() -> {
-                            if (res.success()) {
-                                showToast("▶ " + res.message(), Theme.BG_CARD_ACTIVE, Theme.SPOTIFY_GREEN, 4);
-                            } else if (res.noDevice()) {
-                                showToast("⚠ " + res.message(), Theme.BG_ELEVATED, Theme.ACCENT_AMBER, 6);
-                            } else {
-                                showToast("❌ " + res.message(), new Color(60, 20, 20), Theme.ACCENT_RED, 6);
-                            }
-                        });
-                    });
-                }
-            }
-        });
+        plStatus = Ui.label("", Theme.SMALL, Theme.TEXT_2);
+        plTracksTable = createTrackTable(plTracksModel, row -> {
+            List<SearchResultItem> tracks = plTracksModel.getTracks();
+            if (row < 0 || row >= tracks.size()) return;
+            SearchResultItem item = tracks.get(row);
+            String uri = selectedPlaylist != null ? selectedPlaylist.uri() : null;
+            runPlay(() -> engine.playTrackInPlaylist(item, uri, row, tracks));
+        }, true);
 
-        playlistStatusPanel = new JPanel(new FlowLayout(FlowLayout.CENTER));
-        playlistStatusPanel.setBackground(Theme.BG_CARD);
-        playlistStatusMessage = new JLabel("");
-        playlistStatusMessage.setFont(Theme.FONT_BODY);
-        playlistStatusPanel.add(playlistStatusMessage);
-        playlistStatusPanel.setVisible(false);
+        JPanel body = Ui.transparent(new BorderLayout(0, 6));
+        body.add(plStatus, BorderLayout.NORTH);
+        body.add(Theme.scroll(plTracksTable), BorderLayout.CENTER);
 
-        right.add(rightHeader, BorderLayout.NORTH);
-        JPanel rightCenter = new JPanel(new BorderLayout());
-        rightCenter.setBackground(Theme.BG_DARK);
-        rightCenter.add(playlistStatusPanel, BorderLayout.NORTH);
-        rightCenter.add(new JScrollPane(playlistTracksTable), BorderLayout.CENTER);
-        right.add(rightCenter, BorderLayout.CENTER);
+        right.add(header, BorderLayout.NORTH);
+        right.add(body, BorderLayout.CENTER);
 
-        outer.add(left, BorderLayout.WEST);
-        outer.add(right, BorderLayout.CENTER);
-        return outer;
+        page.add(left, BorderLayout.WEST);
+        page.add(right, BorderLayout.CENTER);
+        return page;
     }
 
-    private List<UserPlaylist> allFetchedPlaylists = List.of();
+    private int hoverPlaylist = -1;
 
-    private void filterLocalPlaylists() {
-        String filter = playlistFilterField.getText().trim().toLowerCase();
-        playlistListModel.clear();
-        int count = 0;
-        for (UserPlaylist p : allFetchedPlaylists) {
-            if (filter.isEmpty() || p.name().toLowerCase().contains(filter)) {
-                playlistListModel.addElement(p);
-                count++;
-            }
+    private class PlaylistCellRenderer extends JComponent implements ListCellRenderer<UserPlaylist> {
+        private UserPlaylist value;
+        private boolean selected, hover;
+
+        @Override
+        public Component getListCellRendererComponent(JList<? extends UserPlaylist> list, UserPlaylist value, int index, boolean isSelected, boolean cellHasFocus) {
+            this.value = value;
+            this.selected = isSelected;
+            this.hover = index == hoverPlaylist;
+            return this;
         }
-        playlistCounterLabel.setText(count + " playlist mostrate (su " + allFetchedPlaylists.size() + " totali create da te)");
+
+        @Override
+        protected void paintComponent(Graphics g) {
+            Graphics2D g2 = (Graphics2D) g.create();
+            Theme.hq(g2);
+            int w = getWidth(), h = getHeight();
+            if (selected || hover) {
+                g2.setColor(selected ? Theme.SURFACE_HIGH : Theme.ROW_HOVER);
+                g2.fill(new RoundRectangle2D.Float(0, 2, w - 4, h - 4, 12, 12));
+            }
+            paintCover(g2, value.imageUrl(), 8, 8, h - 16, 6, playlistList);
+            int tx = h + 4;
+            g2.setFont(Theme.BODY_BOLD);
+            g2.setColor(selected ? Theme.ACCENT : Theme.TEXT);
+            drawClipped(g2, value.name(), tx, h / 2 - 3, w - tx - 10);
+            g2.setFont(Theme.SMALL);
+            g2.setColor(Theme.TEXT_2);
+            String info = value.totalTracks() + " brani · " + (value.isCollaborative() ? "Collaborativa" : value.ownerName());
+            drawClipped(g2, info, tx, h / 2 + 15, w - tx - 10);
+            g2.dispose();
+        }
+    }
+
+    private void filterPlaylists() {
+        String f = playlistFilter.getText().trim().toLowerCase(Locale.ROOT);
+        playlistModel.clear();
+        for (UserPlaylist p : allPlaylists) {
+            if (f.isEmpty() || p.name().toLowerCase(Locale.ROOT).contains(f)) playlistModel.addElement(p);
+        }
+        playlistCount.setText(playlistModel.size() + " di " + allPlaylists.size() + " playlist");
     }
 
     private void reloadPlaylists() {
         String token = engine.getAccessToken();
         if (token == null) {
-            JOptionPane.showMessageDialog(this, "Effettua prima l'accesso con Spotify nella scheda Impostazioni.", "Accesso Richiesto", JOptionPane.INFORMATION_MESSAGE);
+            plName.setText("Accedi a Spotify");
+            plInfo.setText("Effettua l'accesso dalla pagina Impostazioni per vedere le tue playlist.");
             return;
         }
-
-        playlistHeaderLabel.setText("Caricamento playlist create da te in corso...");
-        playlistCounterLabel.setText("Caricamento...");
-        playlistStatusMessage.setText("Lettura playlist e filtraggio per owner.id in corso...");
-        playlistStatusMessage.setForeground(Theme.TEXT_SECONDARY);
-        playlistStatusPanel.setVisible(true);
-
-        CompletableFuture.runAsync(() -> {
+        playlistCount.setText("Caricamento…");
+        actions.submit(() -> {
             try {
-                // REQUISITO 1: Assicurati di avere l'id utente
                 String userId = engine.getCurrentUserId();
                 if (userId == null || userId.isBlank()) {
                     SpotifyApiClient.UserProfile prof = engine.getApiClient().fetchUserProfile(token);
                     if (prof != null) userId = prof.id();
                 }
-
-                if (userId == null || userId.isBlank()) {
-                    throw new IOException("Impossibile recuperare l'ID utente da /v1/me.");
-                }
-
-                // REQUISITO 2 & 3 & 4: Paginazione completa e filtro playlist.owner.id === currentUserId
-                boolean includeCollab = engine.getConfig().isIncludeCollaborativePlaylists();
-                List<UserPlaylist> playlists = engine.getApiClient().fetchUserPlaylists(token, userId, includeCollab);
-                this.allFetchedPlaylists = playlists;
-
+                if (userId == null || userId.isBlank()) throw new IllegalStateException("ID utente non disponibile");
+                List<UserPlaylist> list = engine.getApiClient().fetchUserPlaylists(token, userId,
+                        engine.getConfig().isIncludeCollaborativePlaylists());
                 SwingUtilities.invokeLater(() -> {
-                    playlistListModel.clear();
-                    for (UserPlaylist p : playlists) playlistListModel.addElement(p);
-
-                    // REQUISITO 5: Ricalcolo indici e contatore basato sul filtrato effettivo
-                    playlistCounterLabel.setText(playlists.size() + " playlist create da te trovate");
-                    playlistHeaderLabel.setText("Le tue Playlist (" + playlists.size() + " create da te)");
-
-                    // REQUISITO 8: Gestione stato vuoto
-                    if (playlists.isEmpty()) {
-                        playlistStatusMessage.setText("Nessuna playlist creata da te trovata nella libreria.");
-                        playlistStatusMessage.setForeground(Color.YELLOW);
-                        playlistStatusPanel.setVisible(true);
-                    } else {
-                        playlistStatusPanel.setVisible(false);
-                    }
+                    allPlaylists = list;
+                    filterPlaylists();
+                    if (list.isEmpty()) playlistCount.setText("Nessuna playlist creata da te");
                 });
             } catch (SpotifyApiException ex) {
-                SwingUtilities.invokeLater(() -> {
-                    playlistStatusMessage.setText("Errore API (" + ex.getStatusCode() + "): " + ex.getMessage());
-                    playlistStatusMessage.setForeground(Color.RED);
-                    playlistStatusPanel.setVisible(true);
-                    playlistCounterLabel.setText("Errore di caricamento");
-                });
+                SwingUtilities.invokeLater(() -> playlistCount.setText("Errore API " + ex.getStatusCode() + ": " + ex.getMessage()));
             } catch (Exception ex) {
-                SwingUtilities.invokeLater(() -> {
-                    playlistStatusMessage.setText("Errore di rete: " + ex.getMessage());
-                    playlistStatusMessage.setForeground(Color.RED);
-                    playlistStatusPanel.setVisible(true);
-                    playlistCounterLabel.setText("Errore");
-                });
+                SwingUtilities.invokeLater(() -> playlistCount.setText("Errore: " + ex.getMessage()));
             }
         });
     }
 
     private void loadPlaylistTracks(UserPlaylist pl) {
-        this.selectedPlaylist = pl;
-        playlistHeaderLabel.setText(pl.name() + " (" + pl.totalTracks() + " brani) — Caricamento contenuti...");
-        playlistTracksModel.setRowCount(0);
-        playlistStatusMessage.setText("Caricamento brani con GET /v1/playlists/" + pl.id() + "/items...");
-        playlistStatusMessage.setForeground(Theme.TEXT_SECONDARY);
-        playlistStatusPanel.setVisible(true);
-
+        selectedPlaylist = pl;
+        plCover.setUrl(pl.imageUrl());
+        plName.setText(pl.name());
+        plInfo.setText((pl.isCollaborative() ? "Collaborativa · " : "Di " + pl.ownerName() + " · ") + pl.totalTracks() + " brani");
+        plStatus.setText("Caricamento dei brani…");
+        plTracksModel.setTracks(List.of());
+        plPlayAll.setEnabled(false);
         String token = engine.getAccessToken();
         if (token == null) return;
-
-        CompletableFuture.runAsync(() -> {
+        actions.submit(() -> {
             try {
-                // REQUISITO 6: Usa /items endpoint moderno
                 List<SearchResultItem> tracks = engine.getApiClient().fetchPlaylistTracks(token, pl.id());
-                this.currentPlaylistTracks = tracks;
                 SwingUtilities.invokeLater(() -> {
-                    playlistTracksModel.setRowCount(0);
-                    int idx = 1;
-                    for (SearchResultItem t : tracks) {
-                        playlistTracksModel.addRow(new Object[]{
-                                idx++,
-                                t.title(),
-                                t.artist(),
-                                t.album(),
-                                Theme.formatDuration(t.durationMs() / 1000),
-                                "▶ Riproduci"
-                        });
-                    }
-                    playlistHeaderLabel.setText(pl.name() + " (" + tracks.size() + " brani)");
-                    if (tracks.isEmpty()) {
-                        playlistStatusMessage.setText("Questa playlist non contiene brani visualizzabili.");
-                        playlistStatusMessage.setForeground(Color.YELLOW);
-                        playlistStatusPanel.setVisible(true);
-                    } else {
-                        playlistStatusPanel.setVisible(false);
-                    }
+                    if (selectedPlaylist != pl) return;
+                    plTracksModel.setTracks(tracks);
+                    long totalMs = tracks.stream().mapToLong(SearchResultItem::durationMs).sum();
+                    plInfo.setText((pl.isCollaborative() ? "Collaborativa · " : "Di " + pl.ownerName() + " · ")
+                            + tracks.size() + " brani · " + humanDuration(totalMs));
+                    plStatus.setText(tracks.isEmpty() ? "Questa playlist non contiene brani riproducibili." : "");
+                    plPlayAll.setEnabled(!tracks.isEmpty());
+                    if ((pl.imageUrl() == null || pl.imageUrl().isBlank()) && !tracks.isEmpty()) plCover.setUrl(tracks.get(0).imageUrl());
                 });
             } catch (SpotifyApiException ex) {
-                SwingUtilities.invokeLater(() -> {
-                    playlistStatusMessage.setText("Errore brani (" + ex.getStatusCode() + "): " + ex.getMessage());
-                    playlistStatusMessage.setForeground(Color.RED);
-                    playlistStatusPanel.setVisible(true);
-                });
+                SwingUtilities.invokeLater(() -> plStatus.setText("Errore " + ex.getStatusCode() + ": " + ex.getMessage()));
             } catch (Exception ex) {
-                SwingUtilities.invokeLater(() -> {
-                    playlistStatusMessage.setText("Errore caricamento: " + ex.getMessage());
-                    playlistStatusMessage.setForeground(Color.RED);
-                    playlistStatusPanel.setVisible(true);
-                });
+                SwingUtilities.invokeLater(() -> plStatus.setText("Errore di caricamento: " + ex.getMessage()));
             }
         });
     }
 
-    // --- Tab 3: Search Panel (PROBLEMA 2: HTTP 400 RISOLTO, limit <= 10, paginazione, debounce, cache) ---
+    private static String humanDuration(long ms) {
+        long min = ms / 60000;
+        return min >= 60 ? (min / 60) + " h " + (min % 60) + " min" : min + " min";
+    }
 
-    private JPanel createSearchPanel() {
-        JPanel outer = new JPanel(new BorderLayout(0, 12));
-        outer.setBackground(Theme.BG_DARK);
-        outer.setBorder(new EmptyBorder(16, 20, 16, 20));
+    // =====================================================================================
+    // Pagina: Cerca
+    // =====================================================================================
 
-        JPanel top = new JPanel(new BorderLayout(10, 0));
-        top.setBackground(Theme.BG_DARK);
+    private JComponent buildSearchPage() {
+        JPanel page = Ui.transparent(new BorderLayout(0, 16));
+        page.setBorder(new EmptyBorder(28, 32, 16, 32));
 
-        searchInputField = new JTextField();
-        searchInputField.setFont(Theme.FONT_HEADING);
-        searchInputField.putClientProperty("JTextField.placeholderText", "Cerca titolo brano, artista, album...");
-
-        // REQUISITO 2.c: Debounce sull'input di ricerca (380ms)
-        searchDebounceTimer = new Timer(380, e -> performSearch(0));
-        searchDebounceTimer.setRepeats(false);
-
-        searchInputField.getDocument().addDocumentListener(new DocumentListener() {
-            public void insertUpdate(DocumentEvent e) { triggerDebouncedSearch(); }
-            public void removeUpdate(DocumentEvent e) { triggerDebouncedSearch(); }
-            public void changedUpdate(DocumentEvent e) { triggerDebouncedSearch(); }
-        });
-        searchInputField.addActionListener(e -> {
-            searchDebounceTimer.stop();
-            performSearch(0);
-        });
-
-        JButton searchBtn = Theme.createPrimaryButton(" Cerca ");
-        searchBtn.addActionListener(e -> {
-            searchDebounceTimer.stop();
-            performSearch(0);
-        });
-
-        top.add(searchInputField, BorderLayout.CENTER);
-        top.add(searchBtn, BorderLayout.EAST);
-
-        searchStatusLabel = new JLabel("Digita un termine per cercare (max 10 risultati per pagina conforme alle specifiche 2026).");
-        searchStatusLabel.setFont(Theme.FONT_SMALL);
-        searchStatusLabel.setForeground(Theme.TEXT_SECONDARY);
-
-        JPanel headerWrap = new JPanel(new BorderLayout(0, 6));
-        headerWrap.setBackground(Theme.BG_DARK);
-        headerWrap.add(top, BorderLayout.NORTH);
-        headerWrap.add(searchStatusLabel, BorderLayout.SOUTH);
-
-        // Search Results Table
-        String[] cols = {"#", "Titolo", "Artista", "Album", "Durata", "Azione"};
-        searchResultsModel = new DefaultTableModel(cols, 0) {
-            @Override public boolean isCellEditable(int row, int col) { return col == 5; }
-        };
-        searchResultsTable = new JTable(searchResultsModel);
-        searchResultsTable.setRowHeight(34);
-        setupTableStyles(searchResultsTable);
-
-        searchResultsTable.getColumn("Azione").setCellRenderer((table, value, isSelected, hasFocus, row, column) -> {
-            String playingUri = engine.getCurrentTrack().getUri();
-            boolean isThisRowPlaying = false;
-            if (row >= 0 && row < currentSearchResults.size() && playingUri != null && !playingUri.isBlank()) {
-                isThisRowPlaying = playingUri.equalsIgnoreCase(currentSearchResults.get(row).uri()) &&
-                        engine.getPlaybackState() == PlaybackState.PLAYING;
-            }
-
-            if (isThisRowPlaying) {
-                return Theme.createPillBadge("🔊 IN ONDA", new Color(25, 75, 40), Theme.SPOTIFY_GREEN);
+        JPanel head = Ui.transparent(new BorderLayout(0, 14));
+        head.add(Ui.label("Cerca", Theme.H1, Theme.TEXT), BorderLayout.NORTH);
+        searchField = new Ui.TextInput("Brani, artisti o album  (Ctrl+F)", Icons.Type.SEARCH, true);
+        searchField.setFont(Theme.font(Font.PLAIN, 15));
+        searchField.setBorder(new EmptyBorder(12, 42, 12, 16));
+        searchField.setPreferredSize(new Dimension(520, 46));
+        searchDebounce = new Timer(380, e -> performSearch(0));
+        searchDebounce.setRepeats(false);
+        searchField.getDocument().addDocumentListener(docListener(() -> {
+            if (searchField.getText().trim().isEmpty()) {
+                searchDebounce.stop();
+                searchGeneration++;
+                searchModel.setTracks(List.of());
+                searchStatus.setText("Scrivi qualcosa per iniziare.");
+                searchPrevBtn.setEnabled(false);
+                searchNextBtn.setEnabled(false);
+                searchPage.setText("");
             } else {
-                JButton btn = Theme.createPrimaryButton("▶ Riproduci");
-                btn.setPreferredSize(new Dimension(86, 26));
-                btn.setFont(Theme.FONT_SMALL);
-                return btn;
+                searchDebounce.restart();
             }
+        }));
+        searchField.addActionListener(e -> {
+            searchDebounce.stop();
+            performSearch(0);
         });
+        JPanel fieldRow = Ui.transparent(new BorderLayout());
+        fieldRow.add(searchField, BorderLayout.WEST);
+        head.add(fieldRow, BorderLayout.CENTER);
+        searchStatus = Ui.label("Scrivi qualcosa per iniziare.", Theme.SMALL, Theme.TEXT_2);
+        head.add(searchStatus, BorderLayout.SOUTH);
 
-        searchResultsTable.addMouseListener(new java.awt.event.MouseAdapter() {
-            @Override public void mouseClicked(java.awt.event.MouseEvent e) {
-                int row = searchResultsTable.getSelectedRow();
-                int col = searchResultsTable.getSelectedColumn();
-                if (row >= 0 && row < currentSearchResults.size() && (e.getClickCount() >= 2 || col == 5)) {
-                    SearchResultItem item = currentSearchResults.get(row);
-                    showToast("▶ Avvio riproduzione: " + item.title() + "...", Theme.BG_ELEVATED, Theme.TEXT_PRIMARY, 2);
-                    CompletableFuture.runAsync(() -> {
-                        PlayResult res = engine.playTrack(item);
-                        SwingUtilities.invokeLater(() -> {
-                            if (res.success()) {
-                                showToast("▶ " + res.message(), Theme.BG_CARD_ACTIVE, Theme.SPOTIFY_GREEN, 4);
-                            } else if (res.noDevice()) {
-                                showToast("⚠ " + res.message(), Theme.BG_ELEVATED, Theme.ACCENT_AMBER, 6);
-                            } else {
-                                showToast("❌ " + res.message(), new Color(60, 20, 20), Theme.ACCENT_RED, 6);
-                            }
-                        });
-                    });
-                }
-            }
-        });
+        searchTable = createTrackTable(searchModel, row -> {
+            List<SearchResultItem> list = searchModel.getTracks();
+            if (row < 0 || row >= list.size()) return;
+            SearchResultItem item = list.get(row);
+            runPlay(() -> engine.playTrack(item));
+        }, true);
 
-        // Controlli di paginazione (Next/Prev 10 brani)
-        JPanel paginationBar = new JPanel(new FlowLayout(FlowLayout.CENTER, 12, 6));
-        paginationBar.setBackground(Theme.BG_DARK);
-
-        searchPrevBtn = Theme.createSecondaryButton("◀ Pagina Precedente");
+        JPanel pager = Ui.transparent(new FlowLayout(FlowLayout.CENTER, 10, 4));
+        searchPrevBtn = new Ui.PillButton("Precedenti", Icons.Type.CHEVRON_LEFT, Ui.PillStyle.SECONDARY);
         searchPrevBtn.setEnabled(false);
-        searchPrevBtn.addActionListener(e -> {
-            if (currentSearchOffset >= 10) {
-                performSearch(currentSearchOffset - 10);
-            }
-        });
-
-        searchPageLabel = new JLabel("Pagina 1");
-        searchPageLabel.setFont(Theme.FONT_BOLD);
-        searchPageLabel.setForeground(Theme.TEXT_SECONDARY);
-
-        searchNextBtn = Theme.createSecondaryButton("Pagina Successiva ▶");
+        searchPrevBtn.addActionListener(e -> { if (searchOffset >= 10) performSearch(searchOffset - 10); });
+        searchPage = Ui.label("", Theme.SMALL_BOLD, Theme.TEXT_2);
+        searchNextBtn = new Ui.PillButton("Successivi", Icons.Type.CHEVRON_RIGHT, Ui.PillStyle.SECONDARY);
         searchNextBtn.setEnabled(false);
-        searchNextBtn.addActionListener(e -> {
-            if (currentSearchOffset + 10 < totalSearchResults) {
-                performSearch(currentSearchOffset + 10);
-            }
-        });
+        searchNextBtn.addActionListener(e -> { if (searchOffset + 10 < searchTotal) performSearch(searchOffset + 10); });
+        pager.add(searchPrevBtn);
+        pager.add(searchPage);
+        pager.add(searchNextBtn);
 
-        paginationBar.add(searchPrevBtn);
-        paginationBar.add(searchPageLabel);
-        paginationBar.add(searchNextBtn);
-
-        outer.add(headerWrap, BorderLayout.NORTH);
-        outer.add(new JScrollPane(searchResultsTable), BorderLayout.CENTER);
-        outer.add(paginationBar, BorderLayout.SOUTH);
-        return outer;
-    }
-
-    private void triggerDebouncedSearch() {
-        String text = searchInputField.getText().trim();
-        if (text.isBlank()) {
-            searchResultsModel.setRowCount(0);
-            searchStatusLabel.setText("Digita per cercare.");
-            searchPrevBtn.setEnabled(false);
-            searchNextBtn.setEnabled(false);
-            return;
-        }
-        searchDebounceTimer.restart();
+        page.add(head, BorderLayout.NORTH);
+        page.add(Theme.scroll(searchTable), BorderLayout.CENTER);
+        page.add(pager, BorderLayout.SOUTH);
+        return page;
     }
 
     private void performSearch(int offset) {
-        String query = searchInputField.getText().trim();
-        if (query.isBlank()) return;
-
+        String query = searchField.getText().trim();
+        if (query.isEmpty()) return;
         String token = engine.getAccessToken();
         if (token == null) {
-            searchStatusLabel.setText("Accesso Spotify mancante. Effettua il login in Impostazioni.");
-            searchStatusLabel.setForeground(Color.RED);
+            searchStatus.setText("Accedi a Spotify dalla pagina Impostazioni per cercare.");
+            searchStatus.setForeground(Theme.WARNING);
             return;
         }
-
-        this.lastExecutedSearchQuery = query;
-        this.currentSearchOffset = Math.max(0, offset);
-
-        searchStatusLabel.setText("Ricerca di \"" + query + "\" (offset=" + currentSearchOffset + ", limit=10)...");
-        searchStatusLabel.setForeground(Theme.TEXT_SECONDARY);
-
-        CompletableFuture.runAsync(() -> {
+        int gen = ++searchGeneration;
+        int off = Math.max(0, offset);
+        searchStatus.setText("Ricerca di \"" + query + "\"…");
+        searchStatus.setForeground(Theme.TEXT_2);
+        actions.submit(() -> {
             try {
-                // REQUISITI 2.a & 2.b: limit <= 10 e offset sicuro
-                SpotifyApiClient.SearchResultPage page = engine.getApiClient().search(token, query, currentSearchOffset, 10);
-                this.currentSearchResults = page.items();
-                this.totalSearchResults = page.total();
-
+                SpotifyApiClient.SearchResultPage page = engine.getApiClient().search(token, query, off, 10);
                 SwingUtilities.invokeLater(() -> {
-                    searchResultsModel.setRowCount(0);
-                    int idx = currentSearchOffset + 1;
-                    for (SearchResultItem item : page.items()) {
-                        searchResultsModel.addRow(new Object[]{
-                                idx++,
-                                item.title(),
-                                item.artist(),
-                                item.album(),
-                                Theme.formatDuration(item.durationMs() / 1000),
-                                "▶ Riproduci"
-                        });
-                    }
-
-                    int currentPage = (currentSearchOffset / 10) + 1;
-                    int maxPage = (int) Math.ceil((double) totalSearchResults / 10.0);
-                    if (maxPage == 0) maxPage = 1;
-
-                    searchPageLabel.setText("Pagina " + currentPage + " di " + maxPage + " (Totale: " + totalSearchResults + " brani)");
-                    searchPrevBtn.setEnabled(currentSearchOffset >= 10);
-                    searchNextBtn.setEnabled(currentSearchOffset + 10 < totalSearchResults);
-
+                    if (gen != searchGeneration) return; // risposta di una ricerca superata
+                    searchOffset = off;
+                    searchTotal = page.total();
+                    searchModel.setTracks(page.items());
+                    searchModel.setIndexOffset(off);
+                    int cur = off / 10 + 1;
+                    int max = Math.max(1, (int) Math.ceil(searchTotal / 10.0));
+                    searchPage.setText("Pagina " + cur + " di " + max);
+                    searchPrevBtn.setEnabled(off >= 10);
+                    searchNextBtn.setEnabled(off + 10 < searchTotal);
                     if (page.items().isEmpty()) {
-                        searchStatusLabel.setText("Nessun brano trovato per \"" + query + "\".");
-                        searchStatusLabel.setForeground(Color.YELLOW);
+                        searchStatus.setText("Nessun risultato per \"" + query + "\".");
+                        searchStatus.setForeground(Theme.WARNING);
                     } else {
-                        searchStatusLabel.setText("Trovati " + totalSearchResults + " brani per \"" + query + "\". Visualizzazione 10 risultati.");
-                        searchStatusLabel.setForeground(Theme.SPOTIFY_GREEN);
+                        searchStatus.setText(String.format(Locale.ITALIAN, "%,d risultati per \"%s\"", searchTotal, query));
+                        searchStatus.setForeground(Theme.TEXT_2);
                     }
                 });
             } catch (SpotifyApiException ex) {
                 SwingUtilities.invokeLater(() -> {
-                    // REQUISITO 3: Gestione centralizzata e messaggio chiaro
-                    searchStatusLabel.setText("Errore (" + ex.getStatusCode() + "): " + ex.getMessage());
-                    searchStatusLabel.setForeground(Color.RED);
-                    searchPrevBtn.setEnabled(false);
-                    searchNextBtn.setEnabled(false);
+                    if (gen != searchGeneration) return;
+                    searchStatus.setText("Errore " + ex.getStatusCode() + ": " + ex.getMessage());
+                    searchStatus.setForeground(Theme.ERROR);
                 });
             } catch (Exception ex) {
                 SwingUtilities.invokeLater(() -> {
-                    searchStatusLabel.setText("Errore di rete: " + ex.getMessage());
-                    searchStatusLabel.setForeground(Color.RED);
+                    if (gen != searchGeneration) return;
+                    searchStatus.setText("Errore di rete: " + ex.getMessage());
+                    searchStatus.setForeground(Theme.ERROR);
                 });
             }
         });
     }
 
-    // --- Tab 4: Spotify Wrapped Panel ---
+    // =====================================================================================
+    // Pagina: Wrapped
+    // =====================================================================================
 
-    private JPanel createWrappedPanel() {
-        JPanel outer = new JPanel(new BorderLayout(0, 14));
-        outer.setBackground(Theme.BG_DARK);
-        outer.setBorder(new EmptyBorder(16, 20, 16, 20));
+    private JComponent buildWrappedPage() {
+        JPanel content = new Ui.VerticalScrollPanel(new GridBagLayout());
+        content.setBorder(new EmptyBorder(28, 32, 24, 32));
+        GridBagConstraints c = new GridBagConstraints();
+        c.gridx = 0; c.fill = GridBagConstraints.HORIZONTAL; c.weightx = 1; c.anchor = GridBagConstraints.NORTHWEST;
 
-        JPanel metrics = new JPanel(new GridLayout(1, 3, 14, 0));
-        metrics.setBackground(Theme.BG_DARK);
+        JPanel banner = new GradientBanner();
+        banner.setLayout(new BorderLayout(0, 4));
+        banner.setBorder(new EmptyBorder(26, 28, 26, 28));
+        banner.add(Ui.label("Il tuo Wrapped", Theme.font(Font.BOLD, 30), Color.WHITE), BorderLayout.NORTH);
+        banner.add(Ui.label("Gli ascolti di almeno 30 secondi registrati da SpotLite, salvati sul tuo PC.", Theme.BODY, new Color(255, 255, 255, 210)), BorderLayout.CENTER);
+        c.gridy = 0; content.add(banner, c);
 
-        wrappedMinutesCard = new JLabel("0 min");
-        wrappedMinutesCard.setFont(Theme.FONT_TITLE);
-        wrappedMinutesCard.setForeground(Theme.SPOTIFY_GREEN);
-        metrics.add(createMiniStatBox("Minuti di Ascolto", wrappedMinutesCard, "Totale registrato su disco"));
+        JPanel metrics = Ui.transparent(new GridLayout(1, 3, 14, 0));
+        wrMinutes = new Ui.StatCard(Icons.Type.WRAPPED, Theme.ACCENT, "Tempo di ascolto", "0 min", "Totale registrato");
+        wrTracks = new Ui.StatCard(Icons.Type.CHECK, Theme.INFO, "Ascolti validi", "0", "Brani ≥ 30 secondi");
+        wrStreak = new Ui.StatCard(Icons.Type.HEART, Theme.WARNING, "Serie di giorni", "0", "Giorni consecutivi");
+        metrics.add(wrMinutes);
+        metrics.add(wrTracks);
+        metrics.add(wrStreak);
+        c.gridy = 1; c.insets = new Insets(18, 0, 0, 0); content.add(metrics, c);
 
-        wrappedCompletedCard = new JLabel("0");
-        wrappedCompletedCard.setFont(Theme.FONT_TITLE);
-        wrappedCompletedCard.setForeground(Color.CYAN);
-        metrics.add(createMiniStatBox("Brani Convalidati Wrapped", wrappedCompletedCard, "Ascolti >= 30 secondi"));
+        JPanel tops = Ui.transparent(new GridLayout(1, 2, 14, 0));
+        wrArtists = rankingCard(tops, "Artisti più ascoltati");
+        wrTopTracks = rankingCard(tops, "Brani più ascoltati");
+        c.gridy = 2; content.add(tops, c);
 
-        wrappedStreakCard = new JLabel("0 giorni");
-        wrappedStreakCard.setFont(Theme.FONT_TITLE);
-        wrappedStreakCard.setForeground(Color.YELLOW);
-        metrics.add(createMiniStatBox("Streak Giornaliero", wrappedStreakCard, "Attività consecutiva"));
+        Ui.RoundedPanel history = new Ui.RoundedPanel(new BorderLayout(0, 10), Theme.SURFACE, 18);
+        history.setBorderColor(Theme.OUTLINE);
+        history.setBorder(new EmptyBorder(16, 18, 12, 18));
+        history.add(Ui.label("Cronologia recente", Theme.H3, Theme.TEXT), BorderLayout.NORTH);
+        JTable historyTable = createSimpleTable(historyModel, new int[]{90, 260, 200, 110, 140});
+        historyTable.getColumnModel().getColumn(4).setCellRenderer(new TextCell() {
+            @Override protected Color colorFor(Object value) {
+                return String.valueOf(value).startsWith("✓") ? Theme.ACCENT : Theme.TEXT_3;
+            }
+        });
+        JScrollPane hs = Theme.scroll(historyTable);
+        hs.setPreferredSize(new Dimension(0, 280));
+        history.add(hs, BorderLayout.CENTER);
+        c.gridy = 3; content.add(history, c);
 
-        JPanel split = new JPanel(new GridLayout(1, 2, 14, 0));
-        split.setBackground(Theme.BG_DARK);
-        split.setPreferredSize(new Dimension(0, 200));
-
-        topArtistsModel = new DefaultTableModel(new String[]{"#", "Artista", "Ascolti", "Minuti"}, 0);
-        JTable topArtistsTable = new JTable(topArtistsModel);
-        setupTableStyles(topArtistsTable);
-        JPanel artistsPanel = new JPanel(new BorderLayout(0, 6));
-        artistsPanel.setBackground(Theme.BG_CARD);
-        artistsPanel.setBorder(new EmptyBorder(8, 8, 8, 8));
-        JLabel artTitle = new JLabel("Top 5 Artisti (Previsione Wrapped)");
-        artTitle.setFont(Theme.FONT_BOLD);
-        artTitle.setForeground(Theme.SPOTIFY_GREEN);
-        artistsPanel.add(artTitle, BorderLayout.NORTH);
-        artistsPanel.add(new JScrollPane(topArtistsTable), BorderLayout.CENTER);
-
-        topTracksModel = new DefaultTableModel(new String[]{"#", "Brano", "Ascolti", "Minuti"}, 0);
-        JTable topTracksTable = new JTable(topTracksModel);
-        setupTableStyles(topTracksTable);
-        JPanel tracksPanel = new JPanel(new BorderLayout(0, 6));
-        tracksPanel.setBackground(Theme.BG_CARD);
-        tracksPanel.setBorder(new EmptyBorder(8, 8, 8, 8));
-        JLabel trkTitle = new JLabel("Top 5 Brani (Previsione Wrapped)");
-        trkTitle.setFont(Theme.FONT_BOLD);
-        trkTitle.setForeground(Color.CYAN);
-        tracksPanel.add(trkTitle, BorderLayout.NORTH);
-        tracksPanel.add(new JScrollPane(topTracksTable), BorderLayout.CENTER);
-
-        split.add(artistsPanel);
-        split.add(tracksPanel);
-
-        recentHistoryModel = new DefaultTableModel(new String[]{"Orario", "Brano", "Artista", "Ascolto", "Stato Spotify Wrapped"}, 0);
-        JTable recentHistoryTable = new JTable(recentHistoryModel);
-        setupTableStyles(recentHistoryTable);
-
-        JPanel historyPanel = new JPanel(new BorderLayout(0, 6));
-        historyPanel.setBackground(Theme.BG_CARD);
-        historyPanel.setBorder(new EmptyBorder(8, 8, 8, 8));
-        JLabel histTitle = new JLabel("Cronologia Recente & Audit Sincronizzazione Wrapped");
-        histTitle.setFont(Theme.FONT_BOLD);
-        historyPanel.add(histTitle, BorderLayout.NORTH);
-        historyPanel.add(new JScrollPane(recentHistoryTable), BorderLayout.CENTER);
-
-        JPanel centerWrap = new JPanel(new BorderLayout(0, 12));
-        centerWrap.setBackground(Theme.BG_DARK);
-        centerWrap.add(split, BorderLayout.NORTH);
-        centerWrap.add(historyPanel, BorderLayout.CENTER);
-
-        outer.add(metrics, BorderLayout.NORTH);
-        outer.add(centerWrap, BorderLayout.CENTER);
-        return outer;
+        c.gridy = 4; c.weighty = 1; content.add(Box.createGlue(), c);
+        return Theme.scroll(content);
     }
 
-    private void refreshWrappedTab() {
+    private JPanel rankingCard(JPanel parent, String title) {
+        Ui.RoundedPanel card = new Ui.RoundedPanel(new BorderLayout(0, 10), Theme.SURFACE, 18);
+        card.setBorderColor(Theme.OUTLINE);
+        card.setBorder(new EmptyBorder(16, 18, 14, 18));
+        card.add(Ui.label(title, Theme.H3, Theme.TEXT), BorderLayout.NORTH);
+        JPanel list = Ui.transparent(null);
+        list.setLayout(new BoxLayout(list, BoxLayout.Y_AXIS));
+        card.add(list, BorderLayout.CENTER);
+        parent.add(card);
+        return list;
+    }
+
+    private void fillRanking(JPanel list, List<WrappedTracker.LeaderEntry> entries, String empty) {
+        list.removeAll();
+        if (entries.isEmpty()) {
+            list.add(Ui.label(empty, Theme.SMALL, Theme.TEXT_3));
+        }
+        int rank = 1;
+        long max = entries.isEmpty() ? 1 : Math.max(1, entries.get(0).count());
+        for (WrappedTracker.LeaderEntry e : entries) {
+            JPanel row = Ui.transparent(new BorderLayout(12, 0));
+            row.setBorder(new EmptyBorder(7, 0, 7, 0));
+            row.setAlignmentX(Component.LEFT_ALIGNMENT);
+            row.setMaximumSize(new Dimension(Integer.MAX_VALUE, 46));
+            JLabel r = Ui.label(String.valueOf(rank), Theme.font(Font.BOLD, 20), rank == 1 ? Theme.ACCENT : Theme.TEXT_3);
+            r.setPreferredSize(new Dimension(26, 30));
+            row.add(r, BorderLayout.WEST);
+            JPanel mid = Ui.transparent(new BorderLayout(0, 4));
+            mid.add(Ui.label(e.name(), Theme.BODY_BOLD, Theme.TEXT), BorderLayout.NORTH);
+            mid.add(new MiniBar(e.count() / (double) max, rank == 1 ? Theme.ACCENT : Theme.TEXT_3), BorderLayout.SOUTH);
+            row.add(mid, BorderLayout.CENTER);
+            row.add(Ui.label(e.count() + (e.count() == 1 ? " ascolto" : " ascolti") + " · " + (e.durationSecs() / 60) + " min",
+                    Theme.SMALL, Theme.TEXT_2), BorderLayout.EAST);
+            list.add(row);
+            rank++;
+        }
+        list.revalidate();
+        list.repaint();
+    }
+
+    private void refreshWrapped() {
         WrappedTracker tr = engine.getTracker();
         long mins = tr.getStats().totalListeningSeconds / 60;
-        wrappedMinutesCard.setText(mins + " min (" + String.format("%.1f", mins / 60.0) + " ore)");
-        wrappedCompletedCard.setText(tr.getStats().totalTracksCompleted + " brani");
-        wrappedStreakCard.setText(tr.getStats().streakDays + " giorni");
+        wrMinutes.setValue(mins >= 120 ? String.format(Locale.ITALIAN, "%.1f ore", mins / 60.0) : mins + " min");
+        wrTracks.setValue(String.valueOf(tr.getStats().totalTracksCompleted));
+        wrStreak.setValue(tr.getStats().streakDays + (tr.getStats().streakDays == 1 ? " giorno" : " giorni"));
+        fillRanking(wrArtists, tr.topArtists(5), "Ancora nessun artista registrato.");
+        fillRanking(wrTopTracks, tr.topTracks(5), "Ancora nessun brano registrato.");
 
-        topArtistsModel.setRowCount(0);
-        List<WrappedTracker.LeaderEntry> artists = tr.topArtists(5);
-        int r = 1;
-        for (WrappedTracker.LeaderEntry a : artists) {
-            topArtistsModel.addRow(new Object[]{r++, a.name(), a.count() + " plays", (a.durationSecs() / 60) + "m"});
+        List<Object[]> rows = new ArrayList<>();
+        for (PlayedTrackEntry en : tr.getStats().recentHistory) {
+            rows.add(new Object[]{
+                    en.timestamp(), en.title(), en.artist(),
+                    Theme.formatDuration(en.playedSeconds()) + " / " + Theme.formatDuration(en.totalSeconds()),
+                    en.qualifiedForWrapped() ? "✓ Conteggiato" : "Scartato (< 30 s)"
+            });
         }
-
-        topTracksModel.setRowCount(0);
-        List<WrappedTracker.LeaderEntry> tracks = tr.topTracks(5);
-        r = 1;
-        for (WrappedTracker.LeaderEntry t : tracks) {
-            topTracksModel.addRow(new Object[]{r++, t.name(), t.count() + " plays", (t.durationSecs() / 60) + "m"});
-        }
-
-        recentHistoryModel.setRowCount(0);
-        for (PlayedTrackEntry entry : tr.getStats().recentHistory) {
-            String dur = Theme.formatDuration(entry.playedSeconds()) + " / " + Theme.formatDuration(entry.totalSeconds());
-            String qual = entry.qualifiedForWrapped() ? "✓ CONTEGGIATO WRAPPED" : "✗ SCARTATO (<30s)";
-            recentHistoryModel.addRow(new Object[]{entry.timestamp(), entry.title(), entry.artist(), dur, qual});
-        }
+        historyModel.setRows(rows);
     }
 
-    // --- Tab 5: Devices & Connect Diagnostics Panel (PROBLEMA 3 RISOLTO) ---
+    // =====================================================================================
+    // Pagina: Dispositivi
+    // =====================================================================================
 
-    private JPanel createDevicesAndDiagnosticsPanel() {
-        JPanel outer = new JPanel(new BorderLayout(0, 14));
-        outer.setBackground(Theme.BG_DARK);
-        outer.setBorder(new EmptyBorder(16, 20, 16, 20));
+    private JComponent buildDevicesPage() {
+        JPanel content = new Ui.VerticalScrollPanel(new GridBagLayout());
+        content.setBorder(new EmptyBorder(28, 32, 24, 32));
+        GridBagConstraints c = new GridBagConstraints();
+        c.gridx = 0; c.fill = GridBagConstraints.HORIZONTAL; c.weightx = 1; c.anchor = GridBagConstraints.NORTHWEST;
 
-        // Top Section: Explanation & Action Cards
-        JPanel topBox = Theme.createCardPanel();
-        topBox.setLayout(new BoxLayout(topBox, BoxLayout.Y_AXIS));
+        JPanel head = Ui.transparent(new BorderLayout());
+        head.add(Ui.label("Dispositivi", Theme.H1, Theme.TEXT), BorderLayout.WEST);
+        JPanel headBtns = Ui.transparent(new FlowLayout(FlowLayout.RIGHT, 8, 0));
+        Ui.PillButton refresh = new Ui.PillButton("Aggiorna", Icons.Type.REFRESH, Ui.PillStyle.SECONDARY);
+        refresh.addActionListener(e -> refreshDeviceList(true));
+        Ui.PillButton web = new Ui.PillButton("Web Player", Icons.Type.EXTERNAL, Ui.PillStyle.SECONDARY);
+        web.setToolTipText("Avvia il Web Playback SDK in una finestra del browser in background");
+        web.addActionListener(e -> run(engine::openWebConnectPlayer));
+        headBtns.add(refresh);
+        headBtns.add(web);
+        head.add(headBtns, BorderLayout.EAST);
+        c.gridy = 0; content.add(head, c);
 
-        JLabel title = new JLabel("Diagnostica Spotify Connect & Player Nativo librespot-java");
-        title.setFont(Theme.FONT_HEADING);
-        title.setForeground(Theme.SPOTIFY_GREEN);
-
-        JLabel info = new JLabel("<html><b>Player Audio Nativo Integrato:</b> SpotLite esegue il backend <b>librespot-java</b> in background: decodifica audio OGG Vorbis a 320 kbps (Shannon cipher) direttamente tramite Java Sound senza bisogno del browser o di Spotify Desktop. È inoltre disponibile il bridge Web Playback SDK come fallback.</html>");
-        info.setFont(Theme.FONT_BODY);
-
-        // Native Engine Card
-        JPanel nativeCard = Theme.createCardPanel();
-        nativeCard.setLayout(new BorderLayout(10, 8));
-        nativeCard.setBackground(new Color(24, 32, 26));
-        nativeCard.setBorder(BorderFactory.createCompoundBorder(
-                BorderFactory.createLineBorder(new Color(36, 110, 58), 1, true),
-                new EmptyBorder(10, 12, 10, 12)
-        ));
-
-        JPanel nativeHeader = new JPanel(new BorderLayout(6, 4));
-        nativeHeader.setOpaque(false);
-        JLabel nativeHeaderTitle = new JLabel("🔊 Engine Nativo di Riproduzione: librespot-java (OGG Vorbis 320 kbps)");
-        nativeHeaderTitle.setFont(Theme.FONT_BOLD);
-        nativeHeaderTitle.setForeground(Theme.SPOTIFY_GREEN);
-        JLabel nativeSub = new JLabel("<html>Ricevitore Spotify Connect Zeroconf attivo in locale. Decodifica Shannon/Vorbis ed emette su altoparlanti locali via Java Sound (<code>SourceDataLine</code>). Compatibile al 100% con il pattern per porting Android (<code>android.media.AudioTrack</code>).</html>");
-        nativeSub.setFont(Theme.FONT_SMALL);
-        nativeSub.setForeground(Theme.TEXT_SECONDARY);
-        nativeHeader.add(nativeHeaderTitle, BorderLayout.NORTH);
-        nativeHeader.add(nativeSub, BorderLayout.SOUTH);
-
-        JPanel nativeActions = new JPanel(new FlowLayout(FlowLayout.LEFT, 10, 4));
-        nativeActions.setOpaque(false);
-
-        var le = engine.getLibrespotEngine();
-        boolean running = le != null && le.isRunning();
-        nativeStatusLabel = new JLabel(running ? "🟢 ATTIVO (" + le.getDeviceName() + ")" : "⚪ Inizializzazione...");
-        nativeStatusLabel.setFont(Theme.FONT_BOLD);
-        nativeStatusLabel.setForeground(running ? Theme.SPOTIFY_GREEN : Theme.ACCENT_AMBER);
-
-        JButton restartNativeBtn = Theme.createSecondaryButton("🔄 Riavvia Engine Nativo");
-        restartNativeBtn.addActionListener(e -> {
-            if (le != null) {
-                showToast("Riavvio engine nativo librespot in corso...", Theme.BG_ELEVATED, Theme.TEXT_PRIMARY, 2);
-                CompletableFuture.runAsync(() -> {
-                    le.restart();
-                    SwingUtilities.invokeLater(() -> {
-                        showToast("✔ Engine nativo riavviato!", Theme.BG_CARD_ACTIVE, Theme.SPOTIFY_GREEN, 3);
-                        refreshDevicesTab();
-                    });
-                });
-            }
+        // Motore nativo
+        Ui.RoundedPanel nativeCard = new Ui.RoundedPanel(new BorderLayout(16, 0), Theme.SURFACE, 18);
+        nativeCard.setBorderColor(Theme.OUTLINE);
+        nativeCard.setBorder(new EmptyBorder(18, 20, 18, 20));
+        nativeCard.add(new JLabel(Icons.of(Icons.Type.SPEAKER, 34, Theme.ACCENT)), BorderLayout.WEST);
+        JPanel nt = Ui.transparent(new GridLayout(3, 1, 0, 4));
+        nt.add(Ui.label("Motore audio nativo (librespot-java)", Theme.H3, Theme.TEXT));
+        nativeDetail = Ui.label("Ricevitore Spotify Connect locale: audio OGG Vorbis decodificato via Java Sound.", Theme.SMALL, Theme.TEXT_2);
+        nt.add(nativeDetail);
+        JPanel pillRow = Ui.transparent(new FlowLayout(FlowLayout.LEFT, 0, 0));
+        nativeStatus = new Ui.StatusPill();
+        nativeStatus.set("Inizializzazione…", Theme.WARNING);
+        pillRow.add(nativeStatus);
+        nt.add(pillRow);
+        nativeCard.add(nt, BorderLayout.CENTER);
+        JPanel nb = Ui.transparent(new FlowLayout(FlowLayout.RIGHT, 8, 12));
+        Ui.PillButton restart = new Ui.PillButton("Riavvia", Icons.Type.REFRESH, Ui.PillStyle.SECONDARY);
+        restart.addActionListener(e -> {
+            var le = engine.getLibrespotEngine();
+            if (le == null) return;
+            toast("Riavvio del motore nativo…", Theme.TEXT_2);
+            actions.submit(() -> {
+                le.restart();
+                toast("Motore nativo riavviato", Theme.ACCENT);
+                SwingUtilities.invokeLater(this::refreshDevices);
+            });
         });
+        Ui.PillButton logs = new Ui.PillButton("Log", Icons.Type.LOG, Ui.PillStyle.GHOST);
+        logs.addActionListener(e -> showNativeLogs());
+        nb.add(restart);
+        nb.add(logs);
+        nativeCard.add(nb, BorderLayout.EAST);
+        c.gridy = 1; c.insets = new Insets(20, 0, 0, 0); content.add(nativeCard, c);
 
-        JButton viewNativeLogsBtn = Theme.createSecondaryButton("📋 Log Ricevitore");
-        viewNativeLogsBtn.addActionListener(e -> showNativeLogsDialog());
+        c.gridy = 2; c.insets = new Insets(24, 0, 8, 0); content.add(Ui.overline("Dispositivi Spotify Connect"), c);
+        devicesList = Ui.transparent(null);
+        devicesList.setLayout(new BoxLayout(devicesList, BoxLayout.Y_AXIS));
+        c.gridy = 3; c.insets = new Insets(0, 0, 0, 0); content.add(devicesList, c);
 
-        nativeActions.add(nativeStatusLabel);
-        nativeActions.add(restartNativeBtn);
-        nativeActions.add(viewNativeLogsBtn);
-
-        nativeCard.add(nativeHeader, BorderLayout.CENTER);
-        nativeCard.add(nativeActions, BorderLayout.SOUTH);
-
-        JPanel btnRow = new JPanel(new FlowLayout(FlowLayout.LEFT, 10, 8));
-        btnRow.setBackground(Theme.BG_CARD);
-
-        JButton refreshDevsBtn = Theme.createPrimaryButton("↻ Aggiorna Dispositivi");
-        refreshDevsBtn.addActionListener(e -> refreshDevicesTab());
-
-        JButton launchWebPlayerBtn = Theme.createSecondaryButton("🌐 Fallback Web Connect Player");
-        launchWebPlayerBtn.addActionListener(e -> {
-            try {
-                Desktop.getDesktop().browse(URI.create("http://127.0.0.1:5588/player"));
-            } catch (Exception ex) {
-                JOptionPane.showMessageDialog(this, "Impossibile aprire il browser: " + ex.getMessage());
-            }
-        });
-
-        activeDeviceLabel = new JLabel("Dispositivo Attivo: Nessuno");
-        activeDeviceLabel.setFont(Theme.FONT_BOLD);
-        activeDeviceLabel.setForeground(Theme.SPOTIFY_GREEN);
-
-        btnRow.add(refreshDevsBtn);
-        btnRow.add(launchWebPlayerBtn);
-        btnRow.add(activeDeviceLabel);
-
-        topBox.add(title);
-        topBox.add(Box.createVerticalStrut(6));
-        topBox.add(info);
-        topBox.add(Box.createVerticalStrut(10));
-        topBox.add(nativeCard);
-        topBox.add(Box.createVerticalStrut(10));
-        topBox.add(btnRow);
-
-        // Center Split: Devices List + Diagnostic Logs
-        JPanel split = new JPanel(new GridLayout(2, 1, 0, 12));
-        split.setBackground(Theme.BG_DARK);
-
-        // Devices Table
-        String[] devCols = {"Nome Dispositivo", "ID Dispositivo", "Tipo", "Stato", "Volume", "Azione"};
-        devicesTableModel = new DefaultTableModel(devCols, 0) {
-            @Override public boolean isCellEditable(int row, int col) { return col == 5; }
-        };
-        devicesTable = new JTable(devicesTableModel);
-        devicesTable.setRowHeight(32);
-        setupTableStyles(devicesTable);
-
-        devicesTable.getColumn("Azione").setCellRenderer((table, value, isSelected, hasFocus, row, column) -> {
-            JButton b = Theme.createPrimaryButton("Trasferisci qui");
-            b.setPreferredSize(new Dimension(110, 24));
-            return b;
-        });
-
-        devicesTable.addMouseListener(new java.awt.event.MouseAdapter() {
-            @Override public void mouseClicked(java.awt.event.MouseEvent e) {
-                int row = devicesTable.getSelectedRow();
-                List<SpotifyDevice> devs = engine.getAvailableDevices();
-                if (row >= 0 && row < devs.size()) {
-                    SpotifyDevice dev = devs.get(row);
-                    boolean ok = engine.transferPlayback(dev.id());
-                    if (ok) {
-                        JOptionPane.showMessageDialog(SpotLiteGuiApp.this, "Riproduzione trasferita con successo su " + dev.name() + "!");
-                        refreshDevicesTab();
-                    }
-                }
-            }
-        });
-
-        JPanel devWrap = new JPanel(new BorderLayout(0, 6));
-        devWrap.setBackground(Theme.BG_CARD);
-        devWrap.setBorder(new EmptyBorder(8, 8, 8, 8));
-        JLabel devTitle = new JLabel("Dispositivi Spotify Connect Rilevati (GET /v1/me/player/devices)");
-        devTitle.setFont(Theme.FONT_BOLD);
-        devWrap.add(devTitle, BorderLayout.NORTH);
-        devWrap.add(new JScrollPane(devicesTable), BorderLayout.CENTER);
-
-        // Diagnostic Logs Table
-        String[] logCols = {"Orario", "Metodo", "Endpoint / URL", "Stato HTTP", "Dettaglio / Esito"};
-        logsTableModel = new DefaultTableModel(logCols, 0);
-        logsTable = new JTable(logsTableModel);
-        logsTable.setRowHeight(26);
-        setupTableStyles(logsTable);
-
-        JPanel logWrap = new JPanel(new BorderLayout(0, 6));
-        logWrap.setBackground(Theme.BG_CARD);
-        logWrap.setBorder(new EmptyBorder(8, 8, 8, 8));
-        JLabel logTitle = new JLabel("Log Diagnostico Chiamate Spotify API in Tempo Reale");
-        logTitle.setFont(Theme.FONT_BOLD);
-        logWrap.add(logTitle, BorderLayout.NORTH);
-        logWrap.add(new JScrollPane(logsTable), BorderLayout.CENTER);
-
-        JPanel logFooter = new JPanel(new BorderLayout(8, 0));
-        logFooter.setBackground(Theme.BG_CARD);
-        String logFilePath = System.getProperty("spotlite.log.dir", "logs") + File.separator + "spotlite-requests.log";
-        JLabel logPathLabel = new JLabel("Log4j Requests File: " + logFilePath);
-        logPathLabel.setFont(new Font("Segoe UI", Font.PLAIN, 11));
-        logPathLabel.setForeground(Theme.TEXT_MUTED);
-        JButton openLogDirBtn = Theme.createSecondaryButton("Apri Cartella Log");
-        openLogDirBtn.addActionListener(e -> {
+        Ui.RoundedPanel logCard = new Ui.RoundedPanel(new BorderLayout(0, 10), Theme.SURFACE, 18);
+        logCard.setBorderColor(Theme.OUTLINE);
+        logCard.setBorder(new EmptyBorder(16, 18, 12, 18));
+        JPanel lh = Ui.transparent(new BorderLayout());
+        lh.add(Ui.label("Diagnostica chiamate Web API", Theme.H3, Theme.TEXT), BorderLayout.WEST);
+        Ui.PillButton openLogs = new Ui.PillButton("Cartella log", Icons.Type.EXTERNAL, Ui.PillStyle.GHOST);
+        openLogs.addActionListener(e -> {
             try {
                 Desktop.getDesktop().open(new File(System.getProperty("spotlite.log.dir", "logs")));
             } catch (Exception ex) {
-                showToast("Impossibile aprire cartella log: " + ex.getMessage(), new Color(60, 20, 20), Theme.ACCENT_RED, 4);
+                toast("Impossibile aprire la cartella dei log: " + ex.getMessage(), Theme.ERROR);
             }
         });
-        logFooter.add(logPathLabel, BorderLayout.CENTER);
-        logFooter.add(openLogDirBtn, BorderLayout.EAST);
-        logWrap.add(logFooter, BorderLayout.SOUTH);
-
-        split.add(devWrap);
-        split.add(logWrap);
-
-        outer.add(topBox, BorderLayout.NORTH);
-        outer.add(split, BorderLayout.CENTER);
-        return outer;
-    }
-
-    private void refreshDevicesTab() {
-        List<SpotifyDevice> devs = engine.getAvailableDevices();
-        devicesTableModel.setRowCount(0);
-        String active = "Nessuno";
-        for (SpotifyDevice d : devs) {
-            String st = d.isActive() ? "● ATTIVO" : "Inattivo";
-            devicesTableModel.addRow(new Object[]{
-                    d.name(),
-                    d.id(),
-                    d.type(),
-                    st,
-                    d.volumePercent() + "%",
-                    "Trasferisci qui"
-            });
-            if (d.isActive()) active = d.name() + " (" + d.id() + ")";
-        }
-        activeDeviceLabel.setText("Dispositivo Attivo: " + active);
-
-        // Update native librespot status label
-        var le = engine.getLibrespotEngine();
-        if (nativeStatusLabel != null && le != null) {
-            if (le.isRunning()) {
-                String portInfo = le.getZeroconfPort() > 0 ? " [Porta Zeroconf: " + le.getZeroconfPort() + "]" : "";
-                nativeStatusLabel.setText("🟢 ATTIVO (" + le.getDeviceName() + ")" + portInfo);
-                nativeStatusLabel.setForeground(Theme.SPOTIFY_GREEN);
-            } else {
-                nativeStatusLabel.setText("🔴 ARRESTATO / Non in esecuzione");
-                nativeStatusLabel.setForeground(Theme.ACCENT_AMBER);
+        lh.add(openLogs, BorderLayout.EAST);
+        logCard.add(lh, BorderLayout.NORTH);
+        JTable logsTable = createSimpleTable(logsModel, new int[]{70, 60, 420, 50, 260});
+        logsTable.getColumnModel().getColumn(3).setCellRenderer(new TextCell() {
+            @Override protected Color colorFor(Object value) {
+                try {
+                    int code = Integer.parseInt(String.valueOf(value));
+                    return code >= 400 ? Theme.ERROR : code >= 300 ? Theme.WARNING : Theme.ACCENT;
+                } catch (Exception e) {
+                    return Theme.TEXT_2;
+                }
             }
-        }
+        });
+        JScrollPane ls = Theme.scroll(logsTable);
+        ls.setPreferredSize(new Dimension(0, 260));
+        logCard.add(ls, BorderLayout.CENTER);
+        c.gridy = 4; c.insets = new Insets(24, 0, 0, 0); content.add(logCard, c);
 
-        // Update logs table
-        logsTableModel.setRowCount(0);
-        List<SpotifyApiClient.ApiLogEntry> logs = engine.getApiClient().getDiagnosticLogs();
-        for (SpotifyApiClient.ApiLogEntry l : logs) {
-            String time = l.timestamp().toString().substring(11, 19);
-            logsTableModel.addRow(new Object[]{time, l.method(), l.url(), l.statusCode(), l.details()});
-        }
+        c.gridy = 5; c.weighty = 1; content.add(Box.createGlue(), c);
+        return Theme.scroll(content);
     }
 
-    private void showNativeLogsDialog() {
-        JDialog dlg = new JDialog(this, "Log Ricevitore Nativo librespot-java", true);
-        dlg.setSize(750, 420);
-        dlg.setLocationRelativeTo(this);
-        JPanel p = new JPanel(new BorderLayout(8, 8));
-        p.setBackground(Theme.BG_DARK);
-        p.setBorder(new EmptyBorder(12, 12, 12, 12));
-
-        JTextArea ta = new JTextArea();
-        ta.setBackground(Theme.BG_CARD);
-        ta.setForeground(Theme.TEXT_PRIMARY);
-        ta.setFont(new Font("Consolas", Font.PLAIN, 12));
-        ta.setEditable(false);
+    private void refreshDevices() {
+        devicesList.removeAll();
+        List<SpotifyDevice> devs = engine.getAvailableDevices();
+        String activeId = engine.getActiveDeviceId();
+        if (devs.isEmpty()) {
+            JTextArea empty = Ui.paragraph("Nessun dispositivo rilevato. Avvia il Web Player, apri Spotify su un altro dispositivo oppure attendi che il motore nativo si registri.", Theme.BODY, Theme.TEXT_2);
+            empty.setAlignmentX(Component.LEFT_ALIGNMENT);
+            empty.setBorder(new EmptyBorder(8, 4, 8, 4));
+            devicesList.add(empty);
+        }
+        for (SpotifyDevice d : devs) {
+            boolean active = d.isActive() || d.id().equalsIgnoreCase(activeId);
+            Ui.RoundedPanel row = new Ui.RoundedPanel(new BorderLayout(14, 0), active ? Theme.alpha(Theme.ACCENT, 20) : Theme.SURFACE, 14);
+            row.setBorderColor(active ? Theme.alpha(Theme.ACCENT, 90) : Theme.OUTLINE);
+            row.setBorder(new EmptyBorder(12, 16, 12, 14));
+            row.setMaximumSize(new Dimension(Integer.MAX_VALUE, 64));
+            row.setAlignmentX(Component.LEFT_ALIGNMENT);
+            row.add(new JLabel(Icons.of(deviceIcon(d.type()), 24, active ? Theme.ACCENT : Theme.TEXT_2)), BorderLayout.WEST);
+            JPanel t = Ui.transparent(new GridLayout(2, 1, 0, 2));
+            t.add(Ui.label(d.name(), Theme.BODY_BOLD, active ? Theme.ACCENT : Theme.TEXT));
+            t.add(Ui.label(d.type() + " · volume " + d.volumePercent() + "%" + (d.isRestricted() ? " · controllo limitato" : ""), Theme.SMALL, Theme.TEXT_2));
+            row.add(t, BorderLayout.CENTER);
+            if (active) {
+                Ui.StatusPill p = new Ui.StatusPill();
+                p.set("In uso", Theme.ACCENT);
+                JPanel pw = Ui.transparent(new FlowLayout(FlowLayout.RIGHT, 0, 6));
+                pw.add(p);
+                row.add(pw, BorderLayout.EAST);
+            } else {
+                Ui.PillButton b = new Ui.PillButton("Riproduci qui", null, Ui.PillStyle.SECONDARY);
+                b.setEnabled(!d.isRestricted());
+                b.addActionListener(e -> transferTo(d));
+                row.add(b, BorderLayout.EAST);
+            }
+            devicesList.add(row);
+            devicesList.add(Box.createVerticalStrut(8));
+        }
+        devicesList.revalidate();
+        devicesList.repaint();
 
         var le = engine.getLibrespotEngine();
         if (le != null) {
-            StringBuilder sb = new StringBuilder();
-            List<String> logs = le.getRecentLogs();
-            for (String l : logs) {
-                sb.append(l).append("\n");
+            if (le.isRunning()) {
+                String port = le.getZeroconfPort() > 0 ? " · porta Zeroconf " + le.getZeroconfPort() : "";
+                nativeStatus.set("Attivo come \"" + le.getDeviceName() + "\"" + port, Theme.ACCENT);
+            } else if (!le.isJarAvailable()) {
+                nativeStatus.set("Motore non disponibile (librespot-player.jar mancante)", Theme.ERROR);
+            } else {
+                nativeStatus.set("Non in esecuzione", Theme.WARNING);
             }
-            ta.setText(sb.toString().isBlank() ? "(Nessun log recente registrato)" : sb.toString());
         }
 
-        JButton closeBtn = Theme.createPrimaryButton("Chiudi");
-        closeBtn.addActionListener(e -> dlg.dispose());
+        List<Object[]> rows = new ArrayList<>();
+        List<SpotifyApiClient.ApiLogEntry> logs = new ArrayList<>(engine.getApiClient().getDiagnosticLogs());
+        for (int i = logs.size() - 1; i >= 0; i--) {
+            SpotifyApiClient.ApiLogEntry l = logs.get(i);
+            String time = l.timestamp().toString();
+            time = time.length() >= 19 ? time.substring(11, 19) : time;
+            rows.add(new Object[]{time, l.method(), l.url(), l.statusCode(), l.details()});
+        }
+        logsModel.setRows(rows);
+    }
 
-        JLabel header = new JLabel("Output streaming e handshaking librespot-java in tempo reale:");
-        header.setFont(Theme.FONT_BOLD);
-        header.setForeground(Theme.SPOTIFY_GREEN);
-
-        p.add(header, BorderLayout.NORTH);
-        p.add(new JScrollPane(ta), BorderLayout.CENTER);
-        p.add(closeBtn, BorderLayout.SOUTH);
+    private void showNativeLogs() {
+        JDialog dlg = new JDialog(this, "Log del motore nativo", false);
+        dlg.setSize(820, 460);
+        dlg.setLocationRelativeTo(this);
+        JPanel p = new JPanel(new BorderLayout(0, 12));
+        p.setBackground(Theme.SURFACE);
+        p.setBorder(new EmptyBorder(16, 16, 16, 16));
+        JTextArea ta = new JTextArea();
+        ta.setBackground(Theme.BG);
+        ta.setForeground(Theme.TEXT);
+        ta.setCaretColor(Theme.ACCENT);
+        ta.setFont(Theme.MONO);
+        ta.setEditable(false);
+        ta.setBorder(new EmptyBorder(10, 12, 10, 12));
+        var le = engine.getLibrespotEngine();
+        String text = le == null ? "" : String.join("\n", le.getRecentLogs());
+        ta.setText(text.isBlank() ? "(Nessun log recente)" : text);
+        p.add(Ui.label("Output di librespot-java", Theme.H3, Theme.TEXT), BorderLayout.NORTH);
+        p.add(Theme.scroll(ta), BorderLayout.CENTER);
+        JPanel btns = Ui.transparent(new FlowLayout(FlowLayout.RIGHT, 8, 0));
+        Ui.PillButton copy = new Ui.PillButton("Copia", null, Ui.PillStyle.SECONDARY);
+        copy.addActionListener(e -> Toolkit.getDefaultToolkit().getSystemClipboard().setContents(new StringSelection(ta.getText()), null));
+        Ui.PillButton close = new Ui.PillButton("Chiudi", null, Ui.PillStyle.PRIMARY);
+        close.addActionListener(e -> dlg.dispose());
+        btns.add(copy);
+        btns.add(close);
+        p.add(btns, BorderLayout.SOUTH);
         dlg.setContentPane(p);
         dlg.setVisible(true);
     }
 
-    // --- Tab 6: Settings Panel ---
+    // =====================================================================================
+    // Pagina: Impostazioni
+    // =====================================================================================
 
-    private JPanel createSettingsPanel() {
-        JPanel outer = new JPanel(new BorderLayout());
-        outer.setBackground(Theme.BG_DARK);
-        outer.setBorder(new EmptyBorder(16, 20, 16, 20));
+    private JComponent buildSettingsPage() {
+        JPanel content = new Ui.VerticalScrollPanel(new GridBagLayout());
+        content.setBorder(new EmptyBorder(28, 32, 24, 32));
+        GridBagConstraints c = new GridBagConstraints();
+        c.gridx = 0; c.fill = GridBagConstraints.HORIZONTAL; c.weightx = 1; c.anchor = GridBagConstraints.NORTHWEST;
 
-        JPanel form = Theme.createCardPanel();
-        form.setLayout(new BoxLayout(form, BoxLayout.Y_AXIS));
+        c.gridy = 0; content.add(Ui.label("Impostazioni", Theme.H1, Theme.TEXT), c);
 
-        JLabel accTitle = new JLabel("Account Spotify");
-        accTitle.setFont(Theme.FONT_HEADING);
-        accTitle.setForeground(Theme.TEXT_PRIMARY);
-
-        settingsAccountStatus = new JLabel("Stato: In attesa di login...");
-        settingsAccountStatus.setFont(Theme.FONT_BODY);
-
-        settingsUserIdLabel = new JLabel("User ID Spotify: Sconosciuto");
-        settingsUserIdLabel.setFont(Theme.FONT_SMALL);
-        settingsUserIdLabel.setForeground(Theme.TEXT_MUTED);
-
-        JPanel accBtns = new JPanel(new FlowLayout(FlowLayout.LEFT, 10, 8));
-        accBtns.setBackground(Theme.BG_CARD);
-        settingsLoginBtn = Theme.createPrimaryButton("Accedi con Spotify (OAuth Browser)");
-        settingsLoginBtn.addActionListener(e -> engine.startOAuthLogin());
-
-        settingsDisconnectBtn = Theme.createSecondaryButton("Disconnetti");
-        settingsDisconnectBtn.setForeground(new Color(255, 120, 120));
-        settingsDisconnectBtn.addActionListener(e -> engine.disconnect());
-
-        accBtns.add(settingsLoginBtn);
-        accBtns.add(settingsDisconnectBtn);
-
-        // Developer Client ID (Risoluzione 429)
-        JLabel devTitle = new JLabel("Client ID Sviluppatore Spotify (Risoluzione 429 Too Many Requests)");
-        devTitle.setFont(Theme.FONT_HEADING);
-        JLabel devDesc = new JLabel("<html>Se Spotify restituisce l'errore 429 (limite di quota condivisa raggiunto), inserisci il tuo Client ID creato su <b>developer.spotify.com</b> con Redirect URI <code>http://127.0.0.1:5588/login</code>:</html>");
-        devDesc.setFont(Theme.FONT_SMALL);
-        devDesc.setForeground(Theme.TEXT_SECONDARY);
-
-        settingsClientIdField = new JTextField(engine.getConfig().getClientId() != null ? engine.getConfig().getClientId() : "");
-        settingsClientIdField.setMaximumSize(new Dimension(Integer.MAX_VALUE, 32));
-
-        // Opzioni Playlist (PROBLEMA 1, Requisito 4)
-        JLabel plConfigTitle = new JLabel("Opzioni Libreria & Playlist:");
-        plConfigTitle.setFont(Theme.FONT_BOLD);
-        settingsCollabCheckbox = new JCheckBox("Includi playlist collaborative create da altri utenti (default: escluse)");
-        settingsCollabCheckbox.setFont(Theme.FONT_BODY);
-        settingsCollabCheckbox.setForeground(Theme.TEXT_PRIMARY);
-        settingsCollabCheckbox.setBackground(Theme.BG_CARD);
-        settingsCollabCheckbox.setSelected(engine.getConfig().isIncludeCollaborativePlaylists());
-
-        // Device Name & Bitrate
-        JLabel devNameTitle = new JLabel("Nome Dispositivo Spotify Connect:");
-        devNameTitle.setFont(Theme.FONT_BOLD);
-        settingsDeviceNameField = new JTextField(engine.getConfig().getDeviceName());
-        settingsDeviceNameField.setMaximumSize(new Dimension(Integer.MAX_VALUE, 32));
-
-        JLabel bitrateTitle = new JLabel("Qualità Audio (kbps Vorbis):");
-        bitrateTitle.setFont(Theme.FONT_BOLD);
-        settingsBitrateCombo = new JComboBox<>(new String[]{"96", "160", "320"});
-        settingsBitrateCombo.setSelectedItem(engine.getConfig().getBitrate());
-        settingsBitrateCombo.setMaximumSize(new Dimension(200, 32));
-
-        // Info Architettura Audio Nativo & Porting Android
-        JLabel nativeAudioTitle = new JLabel("Architettura di Riproduzione Audio & Android:");
-        nativeAudioTitle.setFont(Theme.FONT_BOLD);
-        JLabel nativeAudioDesc = new JLabel("<html>SpotLite integra <b>librespot-java</b> con decodifica audio OGG Vorbis a 320 kbps (PCM via Shannon cipher su Java Sound).<br/>"
-                + "<b>Porting su Android:</b> Questa architettura è pronta al 100% per Android: la logica di ricezione Spotify Connect e autenticazione Zeroconf rimane invariata, mentre l'uscita audio locale viene reindirizzata da <code>javax.sound.sampled.SourceDataLine</code> ad <code>android.media.AudioTrack</code> all'interno di un <i>Android Foreground Service</i>.</html>");
-        nativeAudioDesc.setFont(Theme.FONT_SMALL);
-        nativeAudioDesc.setForeground(Theme.TEXT_SECONDARY);
-
-        JButton saveBtn = Theme.createPrimaryButton("Salva Impostazioni");
-        saveBtn.addActionListener(e -> {
-            AppConfig c = engine.getConfig().copy();
-            String cid = settingsClientIdField.getText().trim();
-            c.setClientId(cid.isBlank() ? null : cid);
-            c.setDeviceName(settingsDeviceNameField.getText().trim());
-            c.setBitrate((String) settingsBitrateCombo.getSelectedItem());
-            c.setIncludeCollaborativePlaylists(settingsCollabCheckbox.isSelected());
-            engine.updateConfig(c);
-            settingsSavedNotice.setText("✓ Impostazioni salvate con successo!");
-            reloadPlaylists();
+        // Account
+        Ui.RoundedPanel account = new Ui.RoundedPanel(new BorderLayout(18, 0), Theme.SURFACE, 18);
+        account.setBorderColor(Theme.OUTLINE);
+        account.setBorder(new EmptyBorder(20, 20, 20, 20));
+        settingsAvatar = new AvatarView();
+        account.add(settingsAvatar, BorderLayout.WEST);
+        JPanel at = Ui.transparent(new GridLayout(3, 1, 0, 4));
+        settingsName = Ui.label("Ospite", Theme.H2, Theme.TEXT);
+        JPanel pr = Ui.transparent(new FlowLayout(FlowLayout.LEFT, 0, 0));
+        settingsStatus = new Ui.StatusPill();
+        settingsStatus.set("Non connesso", Theme.TEXT_2);
+        pr.add(settingsStatus);
+        settingsUserId = Ui.label("", Theme.SMALL, Theme.TEXT_3);
+        at.add(settingsName);
+        at.add(pr);
+        at.add(settingsUserId);
+        account.add(at, BorderLayout.CENTER);
+        JPanel ab = Ui.transparent(new FlowLayout(FlowLayout.RIGHT, 8, 18));
+        settingsLogin = new Ui.PillButton("Accedi con Spotify", Icons.Type.USER, Ui.PillStyle.PRIMARY);
+        settingsLogin.addActionListener(e -> engine.startOAuthLogin());
+        settingsLogout = new Ui.PillButton("Esci", Icons.Type.LOGOUT, Ui.PillStyle.DANGER);
+        settingsLogout.addActionListener(e -> {
+            int ok = JOptionPane.showConfirmDialog(this, "Vuoi disconnettere l'account Spotify da SpotLite?", "Disconnetti", JOptionPane.YES_NO_OPTION);
+            if (ok == JOptionPane.YES_OPTION) run(engine::disconnect);
         });
+        ab.add(settingsLogin);
+        ab.add(settingsLogout);
+        account.add(ab, BorderLayout.EAST);
+        c.gridy = 1; c.insets = new Insets(20, 0, 0, 0); content.add(account, c);
 
-        settingsSavedNotice = new JLabel("");
-        settingsSavedNotice.setFont(Theme.FONT_BOLD);
-        settingsSavedNotice.setForeground(Theme.SPOTIFY_GREEN);
+        // Preferenze
+        Ui.RoundedPanel prefs = new Ui.RoundedPanel(new GridBagLayout(), Theme.SURFACE, 18);
+        prefs.setBorderColor(Theme.OUTLINE);
+        prefs.setBorder(new EmptyBorder(20, 22, 20, 22));
+        GridBagConstraints f = new GridBagConstraints();
+        f.gridx = 0; f.fill = GridBagConstraints.HORIZONTAL; f.weightx = 1; f.anchor = GridBagConstraints.WEST;
+        AppConfig cfg = engine.getConfig();
 
-        form.add(accTitle);
-        form.add(Box.createVerticalStrut(4));
-        form.add(settingsAccountStatus);
-        form.add(settingsUserIdLabel);
-        form.add(accBtns);
-        form.add(Box.createVerticalStrut(16));
-        form.add(plConfigTitle);
-        form.add(Box.createVerticalStrut(4));
-        form.add(settingsCollabCheckbox);
-        form.add(Box.createVerticalStrut(16));
-        form.add(devTitle);
-        form.add(Box.createVerticalStrut(4));
-        form.add(devDesc);
-        form.add(Box.createVerticalStrut(8));
-        form.add(settingsClientIdField);
-        form.add(Box.createVerticalStrut(14));
-        form.add(devNameTitle);
-        form.add(Box.createVerticalStrut(4));
-        form.add(settingsDeviceNameField);
-        form.add(Box.createVerticalStrut(14));
-        form.add(bitrateTitle);
-        form.add(Box.createVerticalStrut(4));
-        form.add(settingsBitrateCombo);
-        form.add(Box.createVerticalStrut(16));
-        form.add(nativeAudioTitle);
-        form.add(Box.createVerticalStrut(4));
-        form.add(nativeAudioDesc);
-        form.add(Box.createVerticalStrut(18));
-        form.add(saveBtn);
-        form.add(Box.createVerticalStrut(6));
-        form.add(settingsSavedNotice);
+        f.gridy = 0; prefs.add(Ui.label("Preferenze", Theme.H3, Theme.TEXT), f);
 
-        outer.add(new JScrollPane(form), BorderLayout.CENTER);
-        return outer;
+        f.gridy = 1; f.insets = new Insets(16, 0, 6, 0); prefs.add(Ui.overline("Nome del dispositivo Spotify Connect"), f);
+        settingsDeviceName = new Ui.TextInput("SpotLite", null, false);
+        settingsDeviceName.setText(cfg.getDeviceName());
+        f.gridy = 2; f.insets = new Insets(0, 0, 0, 0); prefs.add(settingsDeviceName, f);
+
+        f.gridy = 3; f.insets = new Insets(16, 0, 6, 0); prefs.add(Ui.overline("Qualità audio (kbps)"), f);
+        settingsBitrate = new Ui.Segmented(new String[]{"96", "160", "320"}, 2);
+        settingsBitrate.setSelected(cfg.getBitrate());
+        JPanel br = Ui.transparent(new FlowLayout(FlowLayout.LEFT, 0, 0));
+        br.add(settingsBitrate);
+        f.gridy = 4; f.insets = new Insets(0, 0, 0, 0); prefs.add(br, f);
+
+        settingsCollab = new Ui.ToggleSwitch(cfg.isIncludeCollaborativePlaylists());
+        JPanel collabRow = Ui.transparent(new BorderLayout(12, 0));
+        collabRow.add(settingsCollab, BorderLayout.WEST);
+        collabRow.add(Ui.label("Mostra anche le playlist collaborative create da altri utenti", Theme.BODY, Theme.TEXT), BorderLayout.CENTER);
+        f.gridy = 5; f.insets = new Insets(18, 0, 0, 0); prefs.add(collabRow, f);
+
+        f.gridy = 6; f.insets = new Insets(20, 0, 6, 0); prefs.add(Ui.overline("Client ID sviluppatore Spotify (opzionale)"), f);
+        JTextArea cidHelp = Ui.paragraph("Usa un Client ID creato su developer.spotify.com (Redirect URI http://127.0.0.1:5588/login) se ricevi l'errore 429 per quota condivisa esaurita. Cambiarlo richiede un nuovo accesso.", Theme.SMALL, Theme.TEXT_2);
+        f.gridy = 7; f.insets = new Insets(0, 0, 8, 0); prefs.add(cidHelp, f);
+        settingsClientId = new Ui.TextInput("Client ID predefinito", Icons.Type.SETTINGS, false);
+        settingsClientId.setText(cfg.getClientId() != null ? cfg.getClientId() : "");
+        f.gridy = 8; f.insets = new Insets(0, 0, 0, 0); prefs.add(settingsClientId, f);
+
+        JPanel save = Ui.transparent(new FlowLayout(FlowLayout.LEFT, 0, 0));
+        Ui.PillButton saveBtn = new Ui.PillButton("Salva", Icons.Type.CHECK, Ui.PillStyle.PRIMARY);
+        settingsSaved = Ui.label("", Theme.SMALL_BOLD, Theme.ACCENT);
+        settingsSaved.setBorder(new EmptyBorder(0, 14, 0, 0));
+        saveBtn.addActionListener(e -> saveSettings());
+        save.add(saveBtn);
+        save.add(settingsSaved);
+        f.gridy = 9; f.insets = new Insets(22, 0, 0, 0); prefs.add(save, f);
+        c.gridy = 2; c.insets = new Insets(16, 0, 0, 0); content.add(prefs, c);
+
+        // Informazioni
+        Ui.RoundedPanel about = new Ui.RoundedPanel(new BorderLayout(14, 0), Theme.SURFACE, 18);
+        about.setBorderColor(Theme.OUTLINE);
+        about.setBorder(new EmptyBorder(18, 20, 18, 20));
+        about.add(new JLabel(Icons.of(Icons.Type.LOGO, 36, Theme.ACCENT)), BorderLayout.WEST);
+        JPanel abt = Ui.transparent(new GridLayout(2, 1, 0, 2));
+        abt.add(Ui.label("SpotLite Desktop " + VERSION, Theme.BODY_BOLD, Theme.TEXT));
+        abt.add(Ui.label("Java " + System.getProperty("java.version") + " · dati in " + AppConfig.getAppDir(), Theme.SMALL, Theme.TEXT_3));
+        about.add(abt, BorderLayout.CENTER);
+        Ui.PillButton folder = new Ui.PillButton("Apri cartella dati", Icons.Type.EXTERNAL, Ui.PillStyle.GHOST);
+        folder.addActionListener(e -> {
+            try {
+                Desktop.getDesktop().open(AppConfig.getAppDir().toFile());
+            } catch (Exception ex) {
+                toast("Impossibile aprire la cartella: " + ex.getMessage(), Theme.ERROR);
+            }
+        });
+        about.add(folder, BorderLayout.EAST);
+        c.gridy = 3; content.add(about, c);
+
+        c.gridy = 4; c.weighty = 1; content.add(Box.createGlue(), c);
+        return Theme.scroll(content);
     }
 
-    private void setupTableStyles(JTable table) {
-        table.setBackground(Theme.BG_CARD);
-        table.setForeground(Theme.TEXT_PRIMARY);
-        table.setGridColor(new Color(32, 32, 32));
-        table.setSelectionBackground(Theme.BG_CARD_ACTIVE);
-        table.setSelectionForeground(Theme.TEXT_PRIMARY);
-        table.setShowHorizontalLines(true);
-        table.setShowVerticalLines(false);
-        table.setIntercellSpacing(new Dimension(0, 1));
-
-        table.getTableHeader().setBackground(new Color(24, 24, 24));
-        table.getTableHeader().setForeground(Theme.TEXT_SECONDARY);
-        table.getTableHeader().setFont(Theme.FONT_BOLD);
-        table.getTableHeader().setBorder(BorderFactory.createMatteBorder(0, 0, 1, 0, Theme.BORDER_COLOR));
-        table.setFont(Theme.FONT_BODY);
-
-        DefaultTableCellRenderer defaultRenderer = new DefaultTableCellRenderer() {
-            @Override
-            public Component getTableCellRendererComponent(JTable tbl, Object value, boolean isSelected, boolean hasFocus, int row, int column) {
-                Component c = super.getTableCellRendererComponent(tbl, value, isSelected, hasFocus, row, column);
-                if (isSelected) {
-                    c.setBackground(Theme.BG_CARD_ACTIVE);
-                    c.setForeground(Theme.TEXT_PRIMARY);
-                } else {
-                    c.setBackground(row % 2 == 0 ? Theme.BG_CARD : new Color(28, 28, 28));
-                    c.setForeground(Theme.TEXT_PRIMARY);
-                }
-                setBorder(new EmptyBorder(0, 8, 0, 8));
-                return c;
-            }
-        };
-        table.setDefaultRenderer(Object.class, defaultRenderer);
-
-        DefaultTableCellRenderer centerRenderer = new DefaultTableCellRenderer() {
-            @Override
-            public Component getTableCellRendererComponent(JTable tbl, Object value, boolean isSelected, boolean hasFocus, int row, int column) {
-                Component c = super.getTableCellRendererComponent(tbl, value, isSelected, hasFocus, row, column);
-                setHorizontalAlignment(JLabel.CENTER);
-                if (isSelected) {
-                    c.setBackground(Theme.BG_CARD_ACTIVE);
-                    c.setForeground(Theme.TEXT_PRIMARY);
-                } else {
-                    c.setBackground(row % 2 == 0 ? Theme.BG_CARD : new Color(28, 28, 28));
-                    c.setForeground(Theme.TEXT_MUTED);
-                }
-                return c;
-            }
-        };
-
-        if (table.getColumnModel().getColumnCount() > 0) {
-            table.getColumnModel().getColumn(0).setCellRenderer(centerRenderer);
-            table.getColumnModel().getColumn(0).setMaxWidth(48);
-            table.getColumnModel().getColumn(0).setPreferredWidth(48);
+    private void saveSettings() {
+        AppConfig c = engine.getConfig().copy();
+        String cid = settingsClientId.getText().trim();
+        c.setClientId(cid.isBlank() ? null : cid);
+        String name = settingsDeviceName.getText().trim();
+        c.setDeviceName(name.isBlank() ? engine.getConfig().getDeviceName() : name);
+        c.setBitrate(settingsBitrate.getSelected());
+        boolean collabChanged = c.isIncludeCollaborativePlaylists() != settingsCollab.isSelected();
+        c.setIncludeCollaborativePlaylists(settingsCollab.isSelected());
+        run(() -> engine.updateConfig(c));
+        settingsSaved.setText("Impostazioni salvate");
+        Timer t = new Timer(3000, e -> settingsSaved.setText(""));
+        t.setRepeats(false);
+        t.start();
+        if (collabChanged) {
+            allPlaylists = List.of();
+            playlistModel.clear();
         }
     }
 
-    // --- Aggiornamenti UI da Engine ---
+    // =====================================================================================
+    // Tabelle
+    // =====================================================================================
+
+    private interface RowAction { void run(int row); }
+
+    /** Tabella brani: #, Titolo (copertina + artista), Album, Durata. */
+    private JTable createTrackTable(TrackTableModel model, RowAction onPlay, boolean showAlbum) {
+        JTable t = new JTable(model) {
+            @Override public boolean getScrollableTracksViewportWidth() { return true; }
+        };
+        styleTable(t, 58);
+        t.getColumnModel().getColumn(0).setMaxWidth(52);
+        t.getColumnModel().getColumn(0).setPreferredWidth(52);
+        t.getColumnModel().getColumn(1).setPreferredWidth(420);
+        t.getColumnModel().getColumn(2).setPreferredWidth(260);
+        t.getColumnModel().getColumn(3).setMaxWidth(80);
+        t.getColumnModel().getColumn(3).setPreferredWidth(80);
+        t.getColumnModel().getColumn(0).setCellRenderer(new IndexCell(model));
+        t.getColumnModel().getColumn(1).setCellRenderer(new TitleCell(model));
+        t.getColumnModel().getColumn(2).setCellRenderer(new TextCell());
+        TextCell dur = new TextCell();
+        dur.alignRight = true;
+        t.getColumnModel().getColumn(3).setCellRenderer(dur);
+        if (!showAlbum) t.removeColumn(t.getColumnModel().getColumn(2));
+        t.addMouseListener(new MouseAdapter() {
+            @Override public void mouseClicked(MouseEvent e) {
+                int row = t.rowAtPoint(e.getPoint());
+                int col = t.columnAtPoint(e.getPoint());
+                if (row >= 0 && (e.getClickCount() >= 2 || col == 0)) onPlay.run(t.convertRowIndexToModel(row));
+            }
+        });
+        t.getInputMap(JComponent.WHEN_ANCESTOR_OF_FOCUSED_COMPONENT).put(KeyStroke.getKeyStroke(KeyEvent.VK_ENTER, 0), "play");
+        t.getActionMap().put("play", new AbstractAction() {
+            @Override public void actionPerformed(ActionEvent e) {
+                int row = t.getSelectedRow();
+                if (row >= 0) onPlay.run(t.convertRowIndexToModel(row));
+            }
+        });
+        return t;
+    }
+
+    private JTable createSimpleTable(SimpleTableModel model, int[] widths) {
+        JTable t = new JTable(model) {
+            @Override public boolean getScrollableTracksViewportWidth() { return true; }
+        };
+        styleTable(t, 34);
+        TextCell cell = new TextCell();
+        for (int i = 0; i < widths.length && i < t.getColumnCount(); i++) {
+            t.getColumnModel().getColumn(i).setPreferredWidth(widths[i]);
+            t.getColumnModel().getColumn(i).setCellRenderer(cell);
+        }
+        return t;
+    }
+
+    private void styleTable(JTable t, int rowHeight) {
+        t.setOpaque(false);
+        t.setRowHeight(rowHeight);
+        t.setShowGrid(false);
+        t.setIntercellSpacing(new Dimension(0, 0));
+        t.setFillsViewportHeight(true);
+        t.setBackground(new Color(0, 0, 0, 0));
+        t.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
+        t.setFocusable(true);
+        t.putClientProperty("hoverRow", -1);
+        t.addMouseMotionListener(new MouseMotionAdapter() {
+            @Override public void mouseMoved(MouseEvent e) {
+                int r = t.rowAtPoint(e.getPoint());
+                if (!Integer.valueOf(r).equals(t.getClientProperty("hoverRow"))) {
+                    t.putClientProperty("hoverRow", r);
+                    t.repaint();
+                }
+            }
+        });
+        t.addMouseListener(new MouseAdapter() {
+            @Override public void mouseExited(MouseEvent e) {
+                t.putClientProperty("hoverRow", -1);
+                t.repaint();
+            }
+        });
+        JTableHeader h = t.getTableHeader();
+        h.setReorderingAllowed(false);
+        h.setOpaque(false);
+        h.setDefaultRenderer((table, value, isSelected, hasFocus, row, column) -> {
+            JLabel l = Ui.label(String.valueOf(value).toUpperCase(Locale.ROOT), Theme.CAPTION, Theme.TEXT_3);
+            l.setBorder(BorderFactory.createCompoundBorder(
+                    BorderFactory.createMatteBorder(0, 0, 1, 0, Theme.OUTLINE), new EmptyBorder(8, 12, 8, 12)));
+            if (column == table.getColumnCount() - 1 && table.getModel() instanceof TrackTableModel) l.setHorizontalAlignment(SwingConstants.RIGHT);
+            return l;
+        });
+    }
+
+    private static final class TrackTableModel extends AbstractTableModel {
+        private List<SearchResultItem> tracks = List.of();
+        private int indexOffset = 0;
+
+        void setTracks(List<SearchResultItem> t) {
+            tracks = List.copyOf(t);
+            indexOffset = 0;
+            fireTableDataChanged();
+        }
+
+        void setIndexOffset(int off) { indexOffset = off; fireTableDataChanged(); }
+
+        List<SearchResultItem> getTracks() { return tracks; }
+
+        SearchResultItem get(int row) { return row >= 0 && row < tracks.size() ? tracks.get(row) : null; }
+
+        @Override public int getRowCount() { return tracks.size(); }
+        @Override public int getColumnCount() { return 4; }
+
+        @Override
+        public String getColumnName(int c) {
+            return switch (c) { case 0 -> "#"; case 1 -> "Titolo"; case 2 -> "Album"; default -> "Durata"; };
+        }
+
+        @Override
+        public Object getValueAt(int r, int c) {
+            SearchResultItem t = tracks.get(r);
+            return switch (c) {
+                case 0 -> r + 1 + indexOffset;
+                case 1 -> t.title();
+                case 2 -> t.album();
+                default -> Theme.formatDuration(t.durationMs() / 1000);
+            };
+        }
+    }
+
+    private static final class SimpleTableModel extends AbstractTableModel {
+        private final String[] cols;
+        private List<Object[]> rows = List.of();
+
+        SimpleTableModel(String... cols) { this.cols = cols; }
+
+        void setRows(List<Object[]> r) { rows = r; fireTableDataChanged(); }
+
+        @Override public int getRowCount() { return rows.size(); }
+        @Override public int getColumnCount() { return cols.length; }
+        @Override public String getColumnName(int c) { return cols[c]; }
+        @Override public Object getValueAt(int r, int c) { return rows.get(r)[c]; }
+    }
+
+    /** Base dei renderer: disegna sfondo hover/selezione. */
+    private abstract static class RowCell extends JComponent implements TableCellRenderer {
+        protected JTable table;
+        protected Object value;
+        protected int row;
+        protected boolean selected, hover;
+
+        @Override
+        public Component getTableCellRendererComponent(JTable table, Object value, boolean isSelected, boolean hasFocus, int row, int column) {
+            this.table = table;
+            this.value = value;
+            this.row = row;
+            this.selected = isSelected;
+            Object h = table.getClientProperty("hoverRow");
+            this.hover = h instanceof Integer i && i == row;
+            return this;
+        }
+
+        @Override
+        protected final void paintComponent(Graphics g) {
+            Graphics2D g2 = (Graphics2D) g.create();
+            Theme.hq(g2);
+            if (selected || hover) {
+                g2.setColor(selected ? Theme.ROW_SELECTED : Theme.ROW_HOVER);
+                g2.fillRect(0, 0, getWidth(), getHeight());
+            }
+            paintCell(g2);
+            g2.dispose();
+        }
+
+        protected abstract void paintCell(Graphics2D g2);
+    }
+
+    private static class TextCell extends RowCell {
+        boolean alignRight = false;
+
+        protected Color colorFor(Object value) { return Theme.TEXT_2; }
+
+        @Override
+        protected void paintCell(Graphics2D g2) {
+            g2.setFont(Theme.BODY);
+            g2.setColor(colorFor(value));
+            String s = value == null ? "" : String.valueOf(value);
+            FontMetrics fm = g2.getFontMetrics();
+            int y = (getHeight() - fm.getHeight()) / 2 + fm.getAscent();
+            if (alignRight) {
+                g2.drawString(s, getWidth() - 14 - fm.stringWidth(s), y);
+            } else {
+                drawClipped(g2, s, 12, y, getWidth() - 24);
+            }
+        }
+    }
+
+    private boolean isPlayingUri(String uri) {
+        String cur = engine.getCurrentTrack().getUri();
+        return uri != null && cur != null && !cur.isBlank() && cur.equalsIgnoreCase(uri);
+    }
+
+    private class IndexCell extends RowCell {
+        private final TrackTableModel model;
+
+        IndexCell(TrackTableModel m) { this.model = m; }
+
+        @Override
+        protected void paintCell(Graphics2D g2) {
+            SearchResultItem t = model.get(table.convertRowIndexToModel(row));
+            boolean current = t != null && isPlayingUri(t.uri());
+            int s = 16;
+            if (hover) {
+                Graphics2D gi = (Graphics2D) g2.create();
+                gi.translate((getWidth() - s) / 2.0, (getHeight() - s) / 2.0);
+                gi.scale(s / 24.0, s / 24.0);
+                gi.setColor(Theme.TEXT);
+                Icons.paint(gi, current && engine.getPlaybackState() == PlaybackState.PLAYING ? Icons.Type.PAUSE : Icons.Type.PLAY, Theme.TEXT);
+                gi.dispose();
+            } else if (current) {
+                Graphics2D gi = (Graphics2D) g2.create();
+                gi.translate((getWidth() - s) / 2.0, (getHeight() - s) / 2.0);
+                gi.scale(s / 24.0, s / 24.0);
+                gi.setColor(Theme.ACCENT);
+                Icons.paint(gi, Icons.Type.WRAPPED, Theme.ACCENT);
+                gi.dispose();
+            } else {
+                g2.setFont(Theme.BODY);
+                g2.setColor(Theme.TEXT_3);
+                String s2 = String.valueOf(value);
+                FontMetrics fm = g2.getFontMetrics();
+                g2.drawString(s2, (getWidth() - fm.stringWidth(s2)) / 2, (getHeight() - fm.getHeight()) / 2 + fm.getAscent());
+            }
+        }
+    }
+
+    private class TitleCell extends RowCell {
+        private final TrackTableModel model;
+
+        TitleCell(TrackTableModel m) { this.model = m; }
+
+        @Override
+        protected void paintCell(Graphics2D g2) {
+            SearchResultItem t = model.get(table.convertRowIndexToModel(row));
+            if (t == null) return;
+            int h = getHeight();
+            int cs = h - 16;
+            paintCover(g2, t.imageUrl(), 8, 8, cs, 6, table);
+            int tx = cs + 22;
+            boolean current = isPlayingUri(t.uri());
+            g2.setFont(Theme.BODY_BOLD);
+            g2.setColor(current ? Theme.ACCENT : Theme.TEXT);
+            drawClipped(g2, t.title(), tx, h / 2 - 3, getWidth() - tx - 10);
+            g2.setFont(Theme.SMALL);
+            g2.setColor(Theme.TEXT_2);
+            drawClipped(g2, t.artist(), tx, h / 2 + 15, getWidth() - tx - 10);
+        }
+    }
+
+    /** Disegna una copertina dalla cache (caricandola in background se necessario). */
+    private static void paintCover(Graphics2D g2, String url, int x, int y, int size, int radius, JComponent repaintTarget) {
+        BufferedImage img = ImageCache.get().peek(url);
+        Shape oldClip = g2.getClip();
+        RoundRectangle2D shape = new RoundRectangle2D.Float(x, y, size, size, radius * 2, radius * 2);
+        g2.clip(shape);
+        if (img != null) {
+            g2.drawImage(img, x, y, size, size, null);
+        } else {
+            g2.setPaint(new GradientPaint(x, y, Theme.SURFACE_HIGHEST, x + size, y + size, Theme.SURFACE_HIGH));
+            g2.fill(shape);
+            int is = (int) (size * 0.45);
+            Graphics2D gi = (Graphics2D) g2.create();
+            gi.translate(x + (size - is) / 2.0, y + (size - is) / 2.0);
+            gi.scale(is / 24.0, is / 24.0);
+            gi.setColor(Theme.TEXT_3);
+            Icons.paint(gi, Icons.Type.MUSIC, Theme.TEXT_3);
+            gi.dispose();
+            if (url != null && !url.isBlank()) ImageCache.get().load(url, loaded -> { if (loaded != null) repaintTarget.repaint(); });
+        }
+        g2.setClip(oldClip);
+    }
+
+    private static void drawClipped(Graphics2D g2, String text, int x, int baseline, int maxWidth) {
+        if (text == null) return;
+        FontMetrics fm = g2.getFontMetrics();
+        if (fm.stringWidth(text) <= maxWidth) {
+            g2.drawString(text, x, baseline);
+            return;
+        }
+        String ell = "…";
+        int lo = 0, hi = text.length();
+        while (lo < hi) {
+            int mid = (lo + hi + 1) / 2;
+            if (fm.stringWidth(text.substring(0, mid) + ell) <= maxWidth) lo = mid; else hi = mid - 1;
+        }
+        g2.drawString(text.substring(0, lo) + ell, x, baseline);
+    }
+
+    private static DocumentListener docListener(Runnable r) {
+        return new DocumentListener() {
+            @Override public void insertUpdate(DocumentEvent e) { r.run(); }
+            @Override public void removeUpdate(DocumentEvent e) { r.run(); }
+            @Override public void changedUpdate(DocumentEvent e) { r.run(); }
+        };
+    }
+
+    // =====================================================================================
+    // Aggiornamenti dal motore
+    // =====================================================================================
 
     @Override
     public void onStateUpdated() {
         SwingUtilities.invokeLater(this::updateFromEngine);
     }
 
-    private void updateFromEngine() {
-        ramLabel.setText(String.format("RAM: %.1f MB", engine.getMonitor().getRamMb()));
-        cpuLabel.setText(String.format("CPU: %.1f%%", engine.getMonitor().getCpuPct()));
-
-        ConnectionStatus st = engine.getConnectionStatus();
-        statusBadge.setText(st.displayText());
-        if (st instanceof ConnectionStatus.Connected) {
-            statusBadge.setBackground(new Color(20, 80, 40));
-            statusBadge.setForeground(new Color(100, 255, 140));
-            settingsAccountStatus.setText("● Connesso come: " + ((ConnectionStatus.Connected) st).user());
-            settingsAccountStatus.setForeground(Theme.SPOTIFY_GREEN);
-            settingsUserIdLabel.setText("User ID Spotify: " + engine.getCurrentUserId());
-            settingsLoginBtn.setEnabled(false);
-            settingsDisconnectBtn.setEnabled(true);
-        } else if (st instanceof ConnectionStatus.Connecting) {
-            statusBadge.setBackground(new Color(80, 70, 20));
-            statusBadge.setForeground(new Color(255, 230, 120));
-            settingsAccountStatus.setText("◌ " + st.displayText());
-            settingsAccountStatus.setForeground(Color.YELLOW);
-        } else if (st instanceof ConnectionStatus.Error) {
-            statusBadge.setBackground(new Color(80, 20, 20));
-            statusBadge.setForeground(new Color(255, 140, 140));
-            settingsAccountStatus.setText("⚠ " + st.displayText());
-            settingsAccountStatus.setForeground(Color.RED);
-            settingsLoginBtn.setEnabled(true);
-            settingsDisconnectBtn.setEnabled(false);
-        } else {
-            statusBadge.setBackground(new Color(40, 40, 40));
-            statusBadge.setForeground(Theme.TEXT_SECONDARY);
-            settingsAccountStatus.setText("○ Disconnesso");
-            settingsAccountStatus.setForeground(Theme.TEXT_SECONDARY);
-            settingsUserIdLabel.setText("User ID Spotify: Sconosciuto");
-            settingsLoginBtn.setEnabled(true);
-            settingsDisconnectBtn.setEnabled(false);
-        }
-
+    /** Aggiornamento fluido della posizione (interpolata) 4 volte al secondo. */
+    private void tickProgress() {
         TrackInfo track = engine.getCurrentTrack();
-        boolean isPlaying = engine.getPlaybackState() == PlaybackState.PLAYING;
-        String playSymbol = isPlaying ? "⏸" : "▶";
-        bottomPlayBtn.setText(playSymbol);
-        npPlayBtn.setText(isPlaying ? " ⏸ Pausa " : " ▶ Riproduci ");
+        long dur = track.getDurationMs();
+        long pos = engine.getInterpolatedPositionMs();
+        if (!barSeek.isDragging()) {
+            barSeek.setValue(dur > 0 ? pos / (double) dur : 0);
+            barTime.setText(Theme.formatDuration(pos / 1000));
+        }
+        barDuration.setText(Theme.formatDuration(dur / 1000));
+        updateWrappedPill(track, pos);
+    }
 
-        bottomShuffleBtn.setForeground(engine.isShuffle() ? Theme.SPOTIFY_GREEN : Theme.TEXT_MUTED);
-        npShuffleBtn.setForeground(engine.isShuffle() ? Theme.SPOTIFY_GREEN : Theme.TEXT_PRIMARY);
-        bottomRepeatBtn.setForeground(engine.isRepeat() ? Theme.SPOTIFY_GREEN : Theme.TEXT_MUTED);
-        npRepeatBtn.setForeground(engine.isRepeat() ? Theme.SPOTIFY_GREEN : Theme.TEXT_PRIMARY);
+    private void tickMonitor() {
+        var m = engine.getMonitor();
+        m.update();
+        float cpu = m.getCpuPct();
+        cpuValue.setText(String.format(Locale.ROOT, "%.1f %%", cpu));
+        cpuValue.setForeground(cpu > 50 ? Theme.ERROR : cpu > 20 ? Theme.WARNING : Theme.TEXT);
+        ramValue.setText(String.format(Locale.ROOT, "%.0f MB", m.getRamMb()));
+        procValue.setText(String.valueOf(m.getProcessCount()));
+        npStatTracks.setValue(String.valueOf(engine.getTracker().getSessionTracksCompleted()));
+        npStatMinutes.setValue((engine.getTracker().getSessionListeningSeconds() / 60) + " min");
+    }
 
-        bottomTitleLabel.setText(track.getTitle().isBlank() ? "Nessun brano" : track.getTitle());
-        bottomArtistLabel.setText(track.getArtist());
-        npTitleLabel.setText(track.getTitle().isBlank() ? "Nessun brano in streaming" : track.getTitle());
-        npArtistLabel.setText(track.getArtist());
-        npAlbumLabel.setText(track.getAlbum().isBlank() ? "" : "Album: " + track.getAlbum());
-
-        long posSecs = track.getPositionMs() / 1000;
-        long durSecs = track.getDurationMs() / 1000;
-        String timeStr = Theme.formatDuration(posSecs) + " / " + Theme.formatDuration(durSecs);
-        bottomTimeLabel.setText(timeStr);
-        npTimeLabel.setText(timeStr);
-
-        if (durSecs > 0) {
-            int pct = (int) Math.max(0, Math.min(100, ((double) posSecs / durSecs) * 100.0));
-            bottomProgressBar.setValue(pct);
-            if (!isUserSeeking) {
-                int sliderVal = (int) Math.max(0, Math.min(1000, ((double) posSecs / durSecs) * 1000.0));
-                npSeekSlider.setValue(sliderVal);
-            }
+    private void updateWrappedPill(TrackInfo track, long posMs) {
+        boolean playing = engine.getPlaybackState() == PlaybackState.PLAYING;
+        long threshold = track.getDurationMs() > 0 && track.getDurationMs() < 60_000 ? track.getDurationMs() / 2 : 30_000;
+        if (track.getUri() == null || track.getUri().isBlank()) {
+            npWrapped.set("Wrapped: in attesa di riproduzione", Theme.TEXT_2);
+        } else if (track.isScrobbled() || track.isWrappedEligible() || posMs >= threshold) {
+            npWrapped.set("Ascolto valido per il tuo Wrapped", Theme.ACCENT);
+        } else if (playing) {
+            long remaining = Math.max(0, (threshold - posMs) / 1000);
+            npWrapped.set("Wrapped: ancora " + remaining + " s di ascolto", Theme.WARNING);
         } else {
-            bottomProgressBar.setValue(0);
-            if (!isUserSeeking) npSeekSlider.setValue(0);
+            npWrapped.set("Wrapped: in pausa", Theme.TEXT_2);
         }
+    }
 
-        if (track.isWrappedEligible()) {
-            npWrappedBadge.setBackground(new Color(20, 80, 40));
-            npWrappedBadge.setBorder(BorderFactory.createLineBorder(Theme.SPOTIFY_GREEN, 1, true));
-            npWrappedText.setText("✨ SPOTIFY WRAPPED: ASCOLTO REGISTRATO SUI SERVER (≥30s)");
-            npWrappedText.setForeground(new Color(100, 255, 140));
-        } else if (isPlaying) {
-            long remaining = Math.max(0, 30 - posSecs);
-            npWrappedBadge.setBackground(new Color(60, 50, 15));
-            npWrappedBadge.setBorder(BorderFactory.createLineBorder(Color.YELLOW, 1, true));
-            npWrappedText.setText("⏳ SPOTIFY WRAPPED: In ascolto... (" + remaining + "s rimanenti per convalidare lo stream)");
-            npWrappedText.setForeground(Color.YELLOW);
+    private void updateFromEngine() {
+        ConnectionStatus st = engine.getConnectionStatus();
+        boolean connected = st instanceof ConnectionStatus.Connected;
+        String user = engine.getCurrentUserDisplayName();
+        if (connected) {
+            String name = user != null && !user.isBlank() ? user : ((ConnectionStatus.Connected) st).user();
+            sidebarUserName.setText(name);
+            sidebarStatus.set("Connesso", Theme.ACCENT);
+            settingsName.setText(name);
+            settingsAvatar.setName(name);
+            settingsStatus.set("Connesso a Spotify", Theme.ACCENT);
+            settingsUserId.setText("ID utente: " + engine.getCurrentUserId());
+        } else if (st instanceof ConnectionStatus.Connecting) {
+            sidebarStatus.set("Connessione…", Theme.WARNING);
+            settingsStatus.set(st.displayText(), Theme.WARNING);
+        } else if (st instanceof ConnectionStatus.Error) {
+            sidebarStatus.set("Errore", Theme.ERROR);
+            settingsStatus.set(st.displayText(), Theme.ERROR);
         } else {
-            npWrappedBadge.setBackground(new Color(30, 30, 30));
-            npWrappedBadge.setBorder(BorderFactory.createLineBorder(Theme.BORDER_COLOR, 1, true));
-            npWrappedText.setText("⚪ SPOTIFY WRAPPED: In attesa di avvio riproduzione");
-            npWrappedText.setForeground(Theme.TEXT_MUTED);
+            sidebarUserName.setText("Ospite");
+            sidebarStatus.set("Non connesso", Theme.TEXT_2);
+            settingsName.setText("Ospite");
+            settingsAvatar.setName("");
+            settingsStatus.set("Non connesso", Theme.TEXT_2);
+            settingsUserId.setText("Accedi per usare libreria, ricerca e Spotify Connect");
         }
+        settingsLogin.setVisible(!connected);
+        settingsLogout.setVisible(connected);
 
-        statCompletedLabel.setText(String.valueOf(engine.getTracker().getSessionTracksCompleted()));
-        statListeningTimeLabel.setText((engine.getTracker().getSessionListeningSeconds() / 60) + " min");
+        // Brano
+        TrackInfo track = engine.getCurrentTrack();
+        boolean hasTrack = track.getUri() != null && !track.getUri().isBlank();
+        boolean playing = engine.getPlaybackState() == PlaybackState.PLAYING;
+        barPlay.setPlaying(playing);
+        barShuffle.setActive(engine.isShuffle());
+        barRepeat.setActive(engine.isRepeat());
 
-        if (isPlaying) {
-            String[] vizPresets = {
-                    "  ▂ ▃ ▄ ▅ ▆ ▇ █ ▇ ▆ ▅ ▄ ▃ ▂   ▂ ▃ ▄ ▅ ▆ ▇ █ ▇ ▆ ▅ ▄ ▃ ▂  ",
-                    "▄ ▅ ▆ ▇ █ ▇ ▆ ▅ ▄ ▃ ▂   ▂ ▃ ▄ ▅ ▆ ▇ █ ▇ ▆ ▅ ▄ ▃ ▂   ▂ ▃ ▄",
-                    "▇ █ ▇ ▆ ▅ ▄ ▃ ▂   ▂ ▃ ▄ ▅ ▆ ▇ █ ▇ ▆ ▅ ▄ ▃ ▂   ▂ ▃ ▄ ▅ ▆ ▇",
-                    "▃ ▂   ▂ ▃ ▄ ▅ ▆ ▇ █ ▇ ▆ ▅ ▄ ▃ ▂   ▂ ▃ ▄ ▅ ▆ ▇ █ ▇ ▆ ▅ ▄ ▃",
-                    "█ ▇ ▆ ▅ ▄ ▃ ▂   ▂ ▃ ▄ ▅ ▆ ▇ █ ▇ ▆ ▅ ▄ ▃ ▂   ▂ ▃ ▄ ▅ ▆ ▇ █"
-            };
-            int frame = (int) (posSecs % vizPresets.length);
-            visualizerLabel.setText(vizPresets[frame]);
-            visualizerLabel.setForeground(Theme.SPOTIFY_GREEN);
+        if (hasTrack) {
+            barTitle.setText(track.getTitle());
+            barArtist.setText(track.getArtist());
+            npTitle.setText(track.getTitle());
+            npArtist.setText(track.getArtist());
+            npAlbum.setText(track.getAlbum());
+            npAlbum.setVisible(track.getAlbum() != null && !track.getAlbum().isBlank());
         } else {
-            visualizerLabel.setText("░ ░ ░ ░ ░ ░ ░ ░ ░ ░ ░ ░ ░ ░ ░ ░ ░ ░ ░ ░ ░ ░ ░ ░ ░ ░ ░ ░ ░ ░ ░ ░");
-            visualizerLabel.setForeground(Theme.TEXT_MUTED);
+            barTitle.setText("Nessun brano");
+            barArtist.setText("Scegli qualcosa da ascoltare");
+            npTitle.setText("Nessun brano in riproduzione");
+            npArtist.setText("Avvia un brano dalla Libreria o dalla Ricerca");
+            npAlbum.setVisible(false);
+        }
+        String img = track.getImageUrl();
+        barCover.setUrl(img);
+        npCover.setUrl(img);
+        if (!java.util.Objects.equals(lastTrackUri, track.getUri())) {
+            lastTrackUri = track.getUri();
+            if (img == null || img.isBlank()) ambient.setTarget(Theme.SURFACE_HIGH);
+            if (plTracksTable != null) plTracksTable.repaint();
+            if (searchTable != null) searchTable.repaint();
         }
 
-        if (deviceSelectorBtn != null) {
-            String devName = engine.getActiveDeviceNameOrId();
-            String devId = engine.getActiveDeviceId();
-            if (devId != null && !devId.isBlank()) {
-                deviceSelectorBtn.setText("🎧 " + devName + " ▾");
-                deviceSelectorBtn.setForeground(Theme.SPOTIFY_GREEN);
-            } else {
-                deviceSelectorBtn.setText("⚠ Dispositivi ▾");
-                deviceSelectorBtn.setForeground(Theme.ACCENT_AMBER);
-            }
+        // Dispositivo
+        String devId = engine.getActiveDeviceId();
+        String devName = engine.getActiveDeviceNameOrId();
+        boolean hasDevice = devId != null && !devId.isBlank();
+        barDeviceLabel.setText(hasDevice ? shorten(devName, 22) : "");
+        barDevices.setActive(hasDevice);
+        npStatDevice.setValue(hasDevice ? shorten(devName, 16) : "—");
+        npStatDevice.setCaption(hasDevice ? "Spotify Connect" : "Nessun dispositivo attivo");
+        npContext.setText(((playing ? "In riproduzione" : hasTrack ? "In pausa" : "Pronto") + (hasDevice ? " su " + devName : "")).toUpperCase(Locale.ROOT));
+
+        if (!barVolume.isDragging()) {
+            int pct = (int) Math.round(engine.getVolume() / 65535.0 * 100);
+            barVolume.setValue(pct / 100.0);
+            updateVolumeIcon(pct);
         }
 
-        if (playlistTracksTable != null) playlistTracksTable.repaint();
-        if (searchResultsTable != null) searchResultsTable.repaint();
+        if ("DEVICES".equals(currentPage)) refreshDevices();
 
+        // OAuth
         String authUrl = engine.getPendingAuthUrl();
         if (authUrl != null && oauthDialog == null) {
             showOAuthDialog(authUrl);
         } else if (authUrl == null && oauthDialog != null) {
             oauthDialog.dispose();
             oauthDialog = null;
+            if (connected) toast("Accesso effettuato", Theme.ACCENT);
         }
     }
 
+    private static String shorten(String s, int max) {
+        if (s == null) return "";
+        return s.length() <= max ? s : s.substring(0, max - 1) + "…";
+    }
+
+    // =====================================================================================
+    // Login OAuth
+    // =====================================================================================
+
     private void showOAuthDialog(String authUrl) {
-        oauthDialog = new JDialog(this, "Autorizzazione Spotify OAuth 2.0", true);
-        oauthDialog.setSize(480, 260);
+        oauthDialog = new JDialog(this, "Accedi a Spotify", false);
+        oauthDialog.setSize(520, 330);
+        oauthDialog.setResizable(false);
         oauthDialog.setLocationRelativeTo(this);
-        oauthDialog.getContentPane().setBackground(Theme.BG_CARD);
+        oauthDialog.setDefaultCloseOperation(WindowConstants.DO_NOTHING_ON_CLOSE);
+        oauthDialog.addWindowListener(new WindowAdapter() {
+            @Override public void windowClosing(WindowEvent e) { engine.cancelOAuth(); }
+        });
 
-        JPanel p = new JPanel();
-        p.setLayout(new BoxLayout(p, BoxLayout.Y_AXIS));
-        p.setBackground(Theme.BG_CARD);
-        p.setBorder(new EmptyBorder(16, 20, 16, 20));
+        JPanel p = new JPanel(new GridBagLayout());
+        p.setBackground(Theme.SURFACE);
+        p.setBorder(new EmptyBorder(24, 28, 22, 28));
+        GridBagConstraints c = new GridBagConstraints();
+        c.gridx = 0; c.fill = GridBagConstraints.HORIZONTAL; c.weightx = 1; c.anchor = GridBagConstraints.WEST;
 
-        JLabel title = new JLabel("Accesso Spotify via Browser Ufficiale");
-        title.setFont(Theme.FONT_HEADING);
-        title.setForeground(Theme.SPOTIFY_GREEN);
+        JLabel title = Ui.label("Accedi con Spotify", Theme.H2, Theme.TEXT);
+        title.setIcon(Icons.of(Icons.Type.LOGO, 28, Theme.ACCENT));
+        title.setIconTextGap(12);
+        c.gridy = 0; p.add(title, c);
+        c.gridy = 1; c.insets = new Insets(10, 0, 0, 0);
+        p.add(Ui.paragraph("Autorizza SpotLite nel browser: al termine questa finestra si chiuderà da sola.", Theme.BODY, Theme.TEXT_2), c);
 
-        JLabel info = new JLabel("<html>SpotLite aprirà la pagina ufficiale di Spotify nel tuo browser predefinito per autorizzare l'accesso in 1 click:</html>");
-        info.setFont(Theme.FONT_BODY);
-
-        JPanel btnRow = new JPanel(new FlowLayout(FlowLayout.CENTER, 10, 10));
-        btnRow.setBackground(Theme.BG_CARD);
-        JButton openBrowser = Theme.createPrimaryButton("Apri nel Browser");
-        openBrowser.addActionListener(e -> {
+        JPanel btns = Ui.transparent(new FlowLayout(FlowLayout.LEFT, 0, 0));
+        Ui.PillButton open = new Ui.PillButton("Apri nel browser", Icons.Type.EXTERNAL, Ui.PillStyle.PRIMARY);
+        open.addActionListener(e -> {
             try {
                 Desktop.getDesktop().browse(URI.create(authUrl));
             } catch (Exception ex) {
-                JOptionPane.showMessageDialog(oauthDialog, "Impossibile aprire il browser: " + ex.getMessage());
+                toast("Impossibile aprire il browser: " + ex.getMessage(), Theme.ERROR);
             }
         });
-        JButton copyLink = Theme.createSecondaryButton("Copia Link");
-        copyLink.addActionListener(e -> {
+        Ui.PillButton copy = new Ui.PillButton("Copia link", null, Ui.PillStyle.GHOST);
+        copy.addActionListener(e -> {
             Toolkit.getDefaultToolkit().getSystemClipboard().setContents(new StringSelection(authUrl), null);
-            JOptionPane.showMessageDialog(oauthDialog, "Link copiato negli appunti!");
+            toast("Link copiato negli appunti", Theme.TEXT_2);
         });
-        btnRow.add(openBrowser);
-        btnRow.add(copyLink);
+        btns.add(open);
+        btns.add(Box.createHorizontalStrut(8));
+        btns.add(copy);
+        c.gridy = 2; c.insets = new Insets(18, 0, 0, 0); p.add(btns, c);
 
-        JPanel manualRow = new JPanel(new BorderLayout(8, 0));
-        manualRow.setBackground(Theme.BG_CARD);
-        JTextField codeField = new JTextField();
-        codeField.putClientProperty("JTextField.placeholderText", "Incolla URL di ritorno o codice se necessario...");
-        JButton confirmBtn = Theme.createPrimaryButton("Conferma");
-        confirmBtn.addActionListener(e -> {
-            String txt = codeField.getText().trim();
-            if (!txt.isBlank()) {
-                engine.submitOAuthCode(txt);
-            }
+        c.gridy = 3; c.insets = new Insets(22, 0, 6, 0); p.add(Ui.overline("Il browser non torna all'app?"), c);
+        JPanel manual = Ui.transparent(new BorderLayout(8, 0));
+        Ui.TextInput code = new Ui.TextInput("Incolla l'URL di ritorno o il codice", null, false);
+        Ui.PillButton confirm = new Ui.PillButton("Conferma", null, Ui.PillStyle.SECONDARY);
+        confirm.addActionListener(e -> {
+            String txt = code.getText().trim();
+            if (!txt.isBlank()) engine.submitOAuthCode(txt);
         });
-        manualRow.add(codeField, BorderLayout.CENTER);
-        manualRow.add(confirmBtn, BorderLayout.EAST);
+        code.addActionListener(e -> confirm.doClick());
+        manual.add(code, BorderLayout.CENTER);
+        manual.add(confirm, BorderLayout.EAST);
+        c.gridy = 4; c.insets = new Insets(0, 0, 0, 0); p.add(manual, c);
 
-        JButton cancelBtn = Theme.createSecondaryButton("Annulla Accesso");
-        cancelBtn.setForeground(new Color(255, 120, 120));
-        cancelBtn.setAlignmentX(Component.CENTER_ALIGNMENT);
-        cancelBtn.addActionListener(e -> engine.cancelOAuth());
+        JPanel cancelRow = Ui.transparent(new FlowLayout(FlowLayout.RIGHT, 0, 0));
+        Ui.PillButton cancel = new Ui.PillButton("Annulla", null, Ui.PillStyle.GHOST);
+        cancel.addActionListener(e -> engine.cancelOAuth());
+        cancelRow.add(cancel);
+        c.gridy = 5; c.insets = new Insets(16, 0, 0, 0); p.add(cancelRow, c);
 
-        p.add(title);
-        p.add(Box.createVerticalStrut(8));
-        p.add(info);
-        p.add(Box.createVerticalStrut(10));
-        p.add(btnRow);
-        p.add(Box.createVerticalStrut(8));
-        p.add(manualRow);
-        p.add(Box.createVerticalStrut(10));
-        p.add(cancelBtn);
-
-        oauthDialog.add(p);
+        oauthDialog.setContentPane(p);
         oauthDialog.setVisible(true);
+        try {
+            Desktop.getDesktop().browse(URI.create(authUrl));
+        } catch (Exception ignored) {}
+    }
+
+    // =====================================================================================
+    // Componenti locali
+    // =====================================================================================
+
+    /** Sfondo con gradiente colorato dalla copertina corrente (transizione animata). */
+    private static final class AmbientPanel extends JPanel {
+        private Color current = Theme.SURFACE_HIGH;
+        private Color target = Theme.SURFACE_HIGH;
+        private float strength = 1f, strengthTarget = 1f;
+        private final Timer anim;
+
+        AmbientPanel() {
+            setBackground(Theme.BG);
+            anim = new Timer(16, e -> step());
+        }
+
+        void setTarget(Color c) {
+            target = c == null ? Theme.SURFACE_HIGH : c;
+            if (!anim.isRunning()) anim.start();
+        }
+
+        void setStrength(float s) {
+            strengthTarget = s;
+            if (!anim.isRunning()) anim.start();
+        }
+
+        private void step() {
+            current = Theme.mix(current, target, 0.08);
+            strength += (strengthTarget - strength) * 0.12f;
+            boolean done = Math.abs(current.getRed() - target.getRed()) < 2 && Math.abs(current.getGreen() - target.getGreen()) < 2
+                    && Math.abs(current.getBlue() - target.getBlue()) < 2 && Math.abs(strength - strengthTarget) < 0.01f;
+            if (done) {
+                current = target;
+                strength = strengthTarget;
+                anim.stop();
+            }
+            repaint();
+        }
+
+        @Override
+        protected void paintComponent(Graphics g) {
+            super.paintComponent(g);
+            Graphics2D g2 = (Graphics2D) g.create();
+            int h = Math.min(getHeight(), 560);
+            int a = (int) (150 * strength);
+            g2.setPaint(new LinearGradientPaint(0, 0, 0, h, new float[]{0f, 0.55f, 1f},
+                    new Color[]{Theme.alpha(current, a), Theme.alpha(current, a / 3), Theme.alpha(current, 0)}));
+            g2.fillRect(0, 0, getWidth(), h);
+            g2.dispose();
+        }
+    }
+
+    /** Livello con notifiche "toast" sovrapposte al contenuto. */
+    private static final class ToastLayer extends JLayeredPane {
+        private final JComponent content;
+        private final ToastView toast = new ToastView();
+        private Timer hideTimer;
+
+        ToastLayer(JComponent content) {
+            this.content = content;
+            add(content, JLayeredPane.DEFAULT_LAYER);
+            add(toast, JLayeredPane.POPUP_LAYER);
+            toast.setVisible(false);
+        }
+
+        void show(String msg, Color color) {
+            if (msg == null || msg.isBlank()) return;
+            toast.set(msg, color);
+            toast.setVisible(true);
+            doLayout();
+            repaint();
+            if (hideTimer != null) hideTimer.stop();
+            hideTimer = new Timer(Math.min(7000, 2600 + msg.length() * 30), e -> toast.setVisible(false));
+            hideTimer.setRepeats(false);
+            hideTimer.start();
+        }
+
+        @Override
+        public void doLayout() {
+            content.setBounds(0, 0, getWidth(), getHeight());
+            Dimension d = toast.getPreferredSize();
+            int w = Math.min(d.width, getWidth() - 40);
+            toast.setBounds((getWidth() - w) / 2, getHeight() - d.height - 20, w, d.height);
+        }
+
+        @Override
+        public Dimension getPreferredSize() { return content.getPreferredSize(); }
+    }
+
+    private static final class ToastView extends JComponent {
+        private String text = "";
+        private Color color = Theme.ACCENT;
+
+        ToastView() {
+            setFont(Theme.BODY_BOLD);
+            addMouseListener(new MouseAdapter() {
+                @Override public void mouseClicked(MouseEvent e) { setVisible(false); }
+            });
+        }
+
+        void set(String t, Color c) { text = t; color = c; }
+
+        @Override
+        public Dimension getPreferredSize() {
+            FontMetrics fm = getFontMetrics(getFont());
+            return new Dimension(fm.stringWidth(text) + 60, 42);
+        }
+
+        @Override
+        protected void paintComponent(Graphics g) {
+            Graphics2D g2 = (Graphics2D) g.create();
+            Theme.hq(g2);
+            int w = getWidth(), h = getHeight();
+            g2.setColor(new Color(0, 0, 0, 90));
+            g2.fill(new RoundRectangle2D.Float(2, 4, w - 4, h - 4, h, h));
+            g2.setColor(Theme.SURFACE_HIGHEST);
+            g2.fill(new RoundRectangle2D.Float(0, 0, w, h - 4, h - 4, h - 4));
+            g2.setColor(color);
+            g2.fill(new Ellipse2D.Float(16, (h - 4) / 2f - 4, 8, 8));
+            g2.setColor(Theme.TEXT);
+            g2.setFont(getFont());
+            FontMetrics fm = g2.getFontMetrics();
+            drawClipped(g2, text, 34, (h - 4 - fm.getHeight()) / 2 + fm.getAscent(), w - 50);
+            g2.dispose();
+        }
+    }
+
+    private static final class GradientBanner extends JPanel {
+        GradientBanner() { setOpaque(false); }
+
+        @Override
+        protected void paintComponent(Graphics g) {
+            Graphics2D g2 = (Graphics2D) g.create();
+            Theme.hq(g2);
+            g2.setPaint(new LinearGradientPaint(0, 0, getWidth(), getHeight(), new float[]{0f, 0.55f, 1f},
+                    new Color[]{new Color(0x4B2BD6), new Color(0x8E2DE2), new Color(0x1ED760)}));
+            g2.fill(new RoundRectangle2D.Float(0, 0, getWidth(), getHeight(), 22, 22));
+            g2.dispose();
+            super.paintComponent(g);
+        }
+    }
+
+    private static final class MiniBar extends JComponent {
+        private final double fraction;
+        private final Color color;
+
+        MiniBar(double fraction, Color color) {
+            this.fraction = fraction;
+            this.color = color;
+            setPreferredSize(new Dimension(100, 4));
+        }
+
+        @Override
+        protected void paintComponent(Graphics g) {
+            Graphics2D g2 = (Graphics2D) g.create();
+            Theme.hq(g2);
+            g2.setColor(new Color(255, 255, 255, 20));
+            g2.fill(new RoundRectangle2D.Float(0, 0, getWidth(), 4, 4, 4));
+            g2.setColor(color);
+            g2.fill(new RoundRectangle2D.Float(0, 0, (float) (getWidth() * fraction), 4, 4, 4));
+            g2.dispose();
+        }
+    }
+
+    private static final class AvatarView extends JComponent {
+        private String name = "";
+
+        AvatarView() { setPreferredSize(new Dimension(64, 64)); }
+
+        @Override
+        public void setName(String n) {
+            name = n == null ? "" : n;
+            repaint();
+        }
+
+        @Override
+        protected void paintComponent(Graphics g) {
+            Graphics2D g2 = (Graphics2D) g.create();
+            Theme.hq(g2);
+            int d = Math.min(getWidth(), getHeight());
+            g2.setPaint(new GradientPaint(0, 0, new Color(0x1ED760), d, d, new Color(0x0B6E36)));
+            g2.fill(new Ellipse2D.Float(0, (getHeight() - d) / 2f, d, d));
+            if (name.isBlank()) {
+                Graphics2D gi = (Graphics2D) g2.create();
+                int is = d / 2;
+                gi.translate((d - is) / 2.0, (getHeight() - is) / 2.0);
+                gi.scale(is / 24.0, is / 24.0);
+                gi.setColor(Theme.ON_ACCENT);
+                Icons.paint(gi, Icons.Type.USER, Theme.ON_ACCENT);
+                gi.dispose();
+            } else {
+                String initial = name.substring(0, 1).toUpperCase(Locale.ROOT);
+                g2.setFont(Theme.font(Font.BOLD, d * 0.42f));
+                g2.setColor(Theme.ON_ACCENT);
+                FontMetrics fm = g2.getFontMetrics();
+                g2.drawString(initial, (d - fm.stringWidth(initial)) / 2, (getHeight() - fm.getHeight()) / 2 + fm.getAscent());
+            }
+            g2.dispose();
+        }
     }
 }

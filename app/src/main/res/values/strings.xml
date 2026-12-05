@@ -1,8 +1,17 @@
 <resources>
     <string name="app_name">SpotLite</string>
-    <string name="nav_player">Player</string>
-    <string name="nav_playlists">Playlist</string>
+    <string name="nav_player">In ascolto</string>
+    <string name="nav_playlists">Libreria</string>
     <string name="nav_search">Cerca</string>
     <string name="nav_wrapped">Wrapped</string>
-    <string name="nav_settings">Opzioni</string>
+    <string name="nav_settings">Account</string>
+    <string name="cd_cover">Copertina album</string>
+    <string name="cd_play_pause">Riproduci o metti in pausa</string>
+    <string name="cd_next">Brano successivo</string>
+    <string name="cd_previous">Brano precedente</string>
+    <string name="cd_shuffle">Riproduzione casuale</string>
+    <string name="cd_repeat">Ripeti</string>
+    <string name="cd_back">Indietro</string>
+    <string name="cd_clear">Cancella</string>
+    <string name="cd_devices">Dispositivi Spotify Connect</string>
 </resources>

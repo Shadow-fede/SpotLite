@@ -53,6 +53,26 @@ public class SpotifyApiClient {
                 .build();
     }
 
+    /** Sceglie l'immagine più piccola con larghezza >= preferredWidth (altrimenti la più grande). */
+    public static String pickImage(JsonHelper.JsonArray images, int preferredWidth) {
+        if (images == null) return "";
+        String best = "", largest = "";
+        int bestW = Integer.MAX_VALUE, largestW = -1;
+        for (Object o : images) {
+            if (!(o instanceof JsonHelper.JsonObject im)) continue;
+            String url = im.getString("url", "");
+            if (url == null || url.isBlank()) continue;
+            int w = im.getInt("width", 0);
+            if (w > largestW) { largestW = w; largest = url; }
+            if (w >= preferredWidth && w < bestW) { bestW = w; best = url; }
+        }
+        return !best.isBlank() ? best : largest;
+    }
+
+    private static String albumImage(JsonHelper.JsonObject albumObj, int preferredWidth) {
+        return albumObj != null ? pickImage(albumObj.getArray("images"), preferredWidth) : "";
+    }
+
     public void setTokenRefreshCallback(Supplier<String> callback) {
         this.tokenRefreshCallback = callback;
     }
@@ -412,7 +432,8 @@ public class SpotifyApiClient {
                     boolean isAllowedCollab = isCollaborative && includeCollaborative;
 
                     if (isOwner || isAllowedCollab) {
-                        filteredPlaylists.add(new UserPlaylist(id, uri, name, desc, total, ownerId, ownerName, isCollaborative, isPublic));
+                        String imageUrl = pickImage(item.getArray("images"), 300);
+                        filteredPlaylists.add(new UserPlaylist(id, uri, name, desc, total, ownerId, ownerName, isCollaborative, isPublic, imageUrl));
                     }
                 }
             }
@@ -494,7 +515,7 @@ public class SpotifyApiClient {
                             album = albumObj.getString("name", "");
                         }
 
-                        results.add(new SearchResultItem(uri, name, artists, album, duration, preview));
+                        results.add(new SearchResultItem(uri, name, artists, album, duration, preview, albumImage(albumObj, 300)));
                     }
                 }
             }
@@ -576,7 +597,7 @@ public class SpotifyApiClient {
                                 album = albumObj.getString("name", "");
                             }
 
-                            results.add(new SearchResultItem(uri, name, artists, album, duration, preview));
+                            results.add(new SearchResultItem(uri, name, artists, album, duration, preview, albumImage(albumObj, 300)));
                         }
                     }
                 }
@@ -893,7 +914,8 @@ public class SpotifyApiClient {
             boolean shuffle,
             boolean repeat,
             String deviceId,
-            String deviceName
+            String deviceName,
+            String imageUrl
     ) {}
 
     public PlaybackStatus getCurrentlyPlaying(String accessToken) {
@@ -949,8 +971,10 @@ public class SpotifyApiClient {
                         String album = "";
                         JsonHelper.JsonObject alb = item.getObject("album");
                         if (alb != null) album = alb.getString("name", "");
+                        // Episodi podcast: copertina dello show
+                        String image = alb != null ? albumImage(alb, 600) : pickImage(item.getArray("images"), 600);
 
-                        return new PlaybackStatus(playing, progress, uri, name, artists, album, dur, vol, shuffle, repeat, devId, devName);
+                        return new PlaybackStatus(playing, progress, uri, name, artists, album, dur, vol, shuffle, repeat, devId, devName, image);
                     }
                 }
             }

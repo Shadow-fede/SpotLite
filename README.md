@@ -59,10 +59,30 @@ Spotify convalida un ascolto nel tuo storico permanente solo se il brano viene a
 
 ---
 
+## 📥 Download (APK Android e JAR Desktop)
+
+Ogni push su GitHub avvia il workflow **Build SpotLite** (`.github/workflows/build.yml`), che produce:
+
+| File | Piattaforma | Requisiti |
+|------|-------------|-----------|
+| `SpotLite-Android-<versione>.apk` | Android | Android 8.0+ |
+| `SpotLite-Desktop-<versione>.jar` | Windows / macOS / Linux | Java 17+ |
+
+Dove trovarli:
+- **Releases** del repository: per ogni branch viene pubblicata la pre-release `build-<branch>` (es. `build-feature-redesign-v0.4`), per i tag `v*` una release normale. APK e JAR sono allegati come asset.
+- **Actions → run del workflow → Artifacts**: `SpotLite-Android-APK` e `SpotLite-Desktop-JAR`.
+
+> L'APK è firmato con la chiave di debug, a meno che nel repository siano configurati i segreti
+> `SPOTLITE_KEYSTORE_BASE64`, `SPOTLITE_KEYSTORE_PASSWORD`, `SPOTLITE_KEY_ALIAS` e `SPOTLITE_KEY_PASSWORD`.
+> Se una versione precedente era firmata con un'altra chiave, disinstallala prima di installare la nuova.
+
+---
+
 ## 🚀 Compilazione ed Esecuzione
 
 ### Prerequisiti
-- **Java JDK 17 o superiore** (testato e compatibile con Java 17, 21 e 25 LTS).
+- **JDK 25** per compilare (il daemon Gradle lo richiede); il JAR generato gira su **Java 17 o superiore**.
+- Per l'APK: Android SDK (API 37) — `gradlew :app:assembleDebug` oppure Android Studio.
 
 ### Compilazione Rapida (con lo script batch incluso)
 Fai doppio click su `build.bat` oppure esegui da prompt dei comandi / PowerShell:
@@ -71,7 +91,7 @@ Fai doppio click su `build.bat` oppure esegui da prompt dei comandi / PowerShell
 build.bat
 ```
 
-Lo script compilerà tutti i sorgenti Java e genererà l'archivio eseguibile **`SpotLite.jar`**.
+Lo script esegue `gradlew fatJar` e copia il risultato in **`SpotLite.jar`** (JAR unico con Log4j e motore audio librespot incluso).
 
 ### Esecuzione
 Per avviare l'applicazione grafica (GUI):

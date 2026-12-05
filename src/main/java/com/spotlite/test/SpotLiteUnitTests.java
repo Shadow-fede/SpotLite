@@ -171,5 +171,7 @@ public class SpotLiteUnitTests {
         System.out.println("====================================================");
         System.out.printf("  Esito Test: %d/%d superati con successo!%n", passed, total);
         System.out.println("====================================================");
+        // Codice di uscita != 0 se qualcosa fallisce, così la CI non risulta verde per errore
+        System.exit(passed == total ? 0 : 1);
     }
 }

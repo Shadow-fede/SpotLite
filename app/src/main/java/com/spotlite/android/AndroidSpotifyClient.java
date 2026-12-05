@@ -45,8 +45,65 @@ public class AndroidSpotifyClient {
 
     public record PkcePair(String verifier, String challenge) {}
     public record SpotifyTrack(String id, String uri, String name, String artist, String album, long durationMs, String coverUrl, String previewUrl) {}
-    public record SpotifyPlaylist(String id, String uri, String name, String ownerId, String ownerName, int trackCount, boolean isCollaborative) {}
+    public record SpotifyPlaylist(String id, String uri, String name, String ownerId, String ownerName, int trackCount, boolean isCollaborative, String imageUrl) {}
     public record SpotifyDevice(String id, String name, String type, boolean isActive, int volumePercent) {}
+    /** Stato del player Spotify Connect (GET /v1/me/player). */
+    public record PlaybackSnapshot(boolean isPlaying, long progressMs, long durationMs, String uri, String name,
+                                   String artist, String album, String coverUrl, String deviceId, String deviceName,
+                                   boolean shuffle, String repeatState) {}
+
+    /** Sceglie l'immagine con larghezza più vicina a ~640px (le API Spotify restituiscono 640/300/64). */
+    static String pickImage(JSONArray images, int preferredWidth) {
+        if (images == null || images.length() == 0) return "";
+        String best = "";
+        int bestDelta = Integer.MAX_VALUE;
+        for (int i = 0; i < images.length(); i++) {
+            JSONObject img = images.optJSONObject(i);
+            if (img == null) continue;
+            String url = img.optString("url", "");
+            if (url.isBlank()) continue;
+            int w = img.optInt("width", 0);
+            int delta = (w <= 0) ? Integer.MAX_VALUE - 1 : Math.abs(w - preferredWidth);
+            if (delta < bestDelta) {
+                bestDelta = delta;
+                best = url;
+            }
+        }
+        return best;
+    }
+
+    /** Converte un oggetto "track" della Web API nel record interno (artisti, album e copertina inclusi). */
+    static SpotifyTrack parseTrack(JSONObject t) {
+        String id = t.optString("id", "");
+        String uri = t.optString("uri", "");
+        JSONObject linked = t.optJSONObject("linked_from");
+        if (uri.isBlank() && linked != null) uri = linked.optString("uri", "");
+        String name = t.optString("name", "Traccia senza titolo");
+        long durationMs = t.optLong("duration_ms", 0);
+        String previewUrl = t.isNull("preview_url") ? "" : t.optString("preview_url", "");
+
+        String artist = "Artista sconosciuto";
+        JSONArray artArr = t.optJSONArray("artists");
+        if (artArr != null && artArr.length() > 0) {
+            List<String> names = new ArrayList<>();
+            for (int a = 0; a < artArr.length(); a++) {
+                JSONObject ao = artArr.optJSONObject(a);
+                if (ao == null) continue;
+                String n = ao.optString("name", "");
+                if (!n.isBlank()) names.add(n);
+            }
+            if (!names.isEmpty()) artist = String.join(", ", names);
+        }
+
+        String album = "";
+        String coverUrl = "";
+        JSONObject albumObj = t.optJSONObject("album");
+        if (albumObj != null) {
+            album = albumObj.optString("name", "");
+            coverUrl = pickImage(albumObj.optJSONArray("images"), 640);
+        }
+        return new SpotifyTrack(id, uri, name, artist, album, durationMs, coverUrl, previewUrl);
+    }
 
     public interface ApiCallback<T> {
         void onSuccess(T result);
@@ -281,7 +338,15 @@ public class AndroidSpotifyClient {
     }
 
     public void logout() {
-        prefs.edit().clear().apply();
+        // Rimuove solo i dati di sessione: Client ID personalizzato e volume restano salvati
+        prefs.edit()
+                .remove("access_token")
+                .remove("refresh_token")
+                .remove("token_expires_at")
+                .remove("pkce_verifier")
+                .remove("user_id")
+                .remove("user_display_name")
+                .apply();
         this.currentUserId = "";
         this.userDisplayName = "";
     }
@@ -338,34 +403,64 @@ public class AndroidSpotifyClient {
 
     public void refreshAccessToken(ApiCallback<String> callback) {
         executor.execute(() -> {
-            String refreshToken = getRefreshToken();
-            if (refreshToken == null || refreshToken.isBlank()) {
-                callback.onError("Nessun refresh token disponibile", 401);
-                return;
-            }
             try {
-                String postData = "client_id=" + getEffectiveClientId() +
-                        "&grant_type=refresh_token" +
-                        "&refresh_token=" + URLEncoder.encode(refreshToken, StandardCharsets.UTF_8);
-
-                String resp = makeHttpRequest("POST", "https://accounts.spotify.com/api/token", postData, null);
-                JSONObject json = new JSONObject(resp);
-                String accessToken = json.getString("access_token");
-                String newRefresh = json.optString("refresh_token", refreshToken);
-                int expiresIn = json.optInt("expires_in", 3600);
-
-                prefs.edit()
-                        .putString("access_token", accessToken)
-                        .putString("refresh_token", newRefresh)
-                        .putLong("token_expires_at", System.currentTimeMillis() + (expiresIn * 1000L))
-                        .apply();
-
-                callback.onSuccess(accessToken);
+                callback.onSuccess(refreshTokenSync(true));
             } catch (Exception e) {
                 Log.e(TAG, "Refresh token fallito: " + e.getMessage());
                 callback.onError("Impossibile rinnovare la sessione: " + e.getMessage(), 401);
             }
         });
+    }
+
+    /**
+     * Rinnovo sincrono del token. Viene eseguito direttamente sul thread chiamante
+     * (prima veniva accodato sullo stesso executor e atteso con future.get(), con rischio
+     * di blocco quando tutti i 4 thread del pool erano occupati).
+     */
+    private synchronized String refreshTokenSync(boolean force) throws Exception {
+        String refreshToken = getRefreshToken();
+        if (refreshToken == null || refreshToken.isBlank()) {
+            throw new IllegalStateException("Nessun refresh token disponibile");
+        }
+        // Un altro thread potrebbe averlo appena rinnovato
+        long expiresAt = prefs.getLong("token_expires_at", 0);
+        if (!force && expiresAt - System.currentTimeMillis() > 120_000 && getAccessToken() != null) {
+            return getAccessToken();
+        }
+        String postData = "client_id=" + getEffectiveClientId() +
+                "&grant_type=refresh_token" +
+                "&refresh_token=" + URLEncoder.encode(refreshToken, StandardCharsets.UTF_8);
+
+        String resp = makeHttpRequest("POST", "https://accounts.spotify.com/api/token", postData, null);
+        JSONObject json = new JSONObject(resp);
+        String accessToken = json.getString("access_token");
+        String newRefresh = json.optString("refresh_token", refreshToken);
+        int expiresIn = json.optInt("expires_in", 3600);
+
+        prefs.edit()
+                .putString("access_token", accessToken)
+                .putString("refresh_token", newRefresh)
+                .putLong("token_expires_at", System.currentTimeMillis() + (expiresIn * 1000L))
+                .commit();
+        return accessToken;
+    }
+
+    /**
+     * Restituisce un access token valido, rinnovandolo se scade entro 60 secondi.
+     * Bloccante: da chiamare solo fuori dal main thread (es. bridge JavaScript del Web Player).
+     */
+    public String getValidAccessTokenBlocking() {
+        String token = getAccessToken();
+        if (token == null) return null;
+        long expiresAt = prefs.getLong("token_expires_at", 0);
+        if (expiresAt > 0 && expiresAt - System.currentTimeMillis() < 60_000) {
+            try {
+                return refreshTokenSync(false);
+            } catch (Exception e) {
+                Log.w(TAG, "Rinnovo token per il Web Player fallito: " + e.getMessage());
+            }
+        }
+        return token;
     }
 
     private void fetchUserProfile(String token) {
@@ -401,28 +496,8 @@ public class AndroidSpotifyClient {
                     JSONArray items = tracksObj.optJSONArray("items");
                     if (items != null) {
                         for (int i = 0; i < items.length(); i++) {
-                            JSONObject t = items.getJSONObject(i);
-                            String id = t.optString("id");
-                            String uri = t.optString("uri");
-                            String name = t.optString("name");
-                            long durationMs = t.optLong("duration_ms", 0);
-                            String artist = "Sconosciuto";
-                            JSONArray artists = t.optJSONArray("artists");
-                            if (artists != null && artists.length() > 0) {
-                                artist = artists.getJSONObject(0).optString("name", "Sconosciuto");
-                            }
-                            String album = "Album";
-                            String coverUrl = "";
-                            JSONObject albumObj = t.optJSONObject("album");
-                            if (albumObj != null) {
-                                album = albumObj.optString("name", "Album");
-                                JSONArray images = albumObj.optJSONArray("images");
-                                if (images != null && images.length() > 0) {
-                                    coverUrl = images.getJSONObject(0).optString("url", "");
-                                }
-                            }
-                            String previewUrl = t.optString("preview_url", "");
-                            results.add(new SpotifyTrack(id, uri, name, artist, album, durationMs, coverUrl, previewUrl));
+                            JSONObject t = items.optJSONObject(i);
+                            if (t != null) results.add(parseTrack(t));
                         }
                     }
                 }
@@ -475,6 +550,7 @@ public class AndroidSpotifyClient {
                             if (tracksCount == 0) tracksCount = p.optInt("track_count", 0);
                             if (tracksCount == 0) tracksCount = p.optInt("total", 0);
 
+                            String imageUrl = pickImage(p.optJSONArray("images"), 300);
                             String ownerId = "";
                             String ownerName = "";
                             JSONObject ownerObj = p.optJSONObject("owner");
@@ -489,7 +565,7 @@ public class AndroidSpotifyClient {
                             boolean isCollabAllowed = isCollab && includeCollaborative;
 
                             if (isOwner || isCollabAllowed) {
-                                resultList.add(new SpotifyPlaylist(id, uri, name, ownerId, ownerName, tracksCount, isCollab));
+                                resultList.add(new SpotifyPlaylist(id, uri, name, ownerId, ownerName, tracksCount, isCollab, imageUrl));
                             }
                         }
                     }
@@ -497,7 +573,7 @@ public class AndroidSpotifyClient {
                     if ("null".equals(url)) url = null;
                 }
 
-                // Inserimento della raccolta speciale "💚 Brani preferiti" (GET /v1/me/tracks?limit=1) in cima alla lista
+                // Inserimento della raccolta speciale "Brani preferiti" (GET /v1/me/tracks?limit=1) in cima alla lista
                 int likedCount = 0;
                 try {
                     String likedResp = makeAuthenticatedRequest("GET", "https://api.spotify.com/v1/me/tracks?limit=1", null);
@@ -509,11 +585,12 @@ public class AndroidSpotifyClient {
                 resultList.add(0, new SpotifyPlaylist(
                         "__LIKED_TRACKS__",
                         "spotify:collection:tracks",
-                        "💚 Brani preferiti",
+                        "Brani preferiti",
                         currentUserId,
                         "La tua libreria",
                         likedCount,
-                        false
+                        false,
+                        ""
                 ));
 
                 callback.onSuccess(resultList);
@@ -560,37 +637,9 @@ public class AndroidSpotifyClient {
                             JSONObject itemWrapper = items.getJSONObject(i);
                             JSONObject t = itemWrapper.optJSONObject("item");
                             if (t == null) t = itemWrapper.optJSONObject("track");
-                            if (t == null) continue;
+                            if (t == null || t.optString("uri", "").startsWith("spotify:episode")) continue;
 
-                            String id = t.optString("id", "");
-                            String uri = t.optString("uri", "");
-                            String name = t.optString("name", "Traccia senza titolo");
-                            long durationMs = t.optLong("duration_ms", 0);
-                            String previewUrl = t.optString("preview_url", "");
-
-                            String artist = "Artista Sconosciuto";
-                            JSONArray artArr = t.optJSONArray("artists");
-                            if (artArr != null && artArr.length() > 0) {
-                                List<String> names = new ArrayList<>();
-                                for (int a = 0; a < artArr.length(); a++) {
-                                    String n = artArr.getJSONObject(a).optString("name");
-                                    if (!n.isBlank()) names.add(n);
-                                }
-                                if (!names.isEmpty()) artist = String.join(", ", names);
-                            }
-
-                            String album = "";
-                            String coverUrl = "";
-                            JSONObject albumObj = t.optJSONObject("album");
-                            if (albumObj != null) {
-                                album = albumObj.optString("name", "");
-                                JSONArray images = albumObj.optJSONArray("images");
-                                if (images != null && images.length() > 0) {
-                                    coverUrl = images.getJSONObject(0).optString("url", "");
-                                }
-                            }
-
-                            results.add(new SpotifyTrack(id, uri, name, artist, album, durationMs, coverUrl, previewUrl));
+                            results.add(parseTrack(t));
                         }
                     }
 
@@ -620,37 +669,9 @@ public class AndroidSpotifyClient {
                         JSONObject itemWrapper = items.getJSONObject(i);
                         JSONObject t = itemWrapper.optJSONObject("track");
                         if (t == null) t = itemWrapper.optJSONObject("item");
-                        if (t == null) continue;
+                        if (t == null || t.optString("uri", "").startsWith("spotify:episode")) continue;
 
-                        String id = t.optString("id", "");
-                        String uri = t.optString("uri", "");
-                        String name = t.optString("name", "Traccia senza titolo");
-                        long durationMs = t.optLong("duration_ms", 0);
-                        String previewUrl = t.optString("preview_url", "");
-
-                        String artist = "Artista Sconosciuto";
-                        JSONArray artArr = t.optJSONArray("artists");
-                        if (artArr != null && artArr.length() > 0) {
-                            List<String> names = new ArrayList<>();
-                            for (int a = 0; a < artArr.length(); a++) {
-                                String n = artArr.getJSONObject(a).optString("name");
-                                if (!n.isBlank()) names.add(n);
-                            }
-                            if (!names.isEmpty()) artist = String.join(", ", names);
-                        }
-
-                        String album = "";
-                        String coverUrl = "";
-                        JSONObject albumObj = t.optJSONObject("album");
-                        if (albumObj != null) {
-                            album = albumObj.optString("name", "");
-                            JSONArray images = albumObj.optJSONArray("images");
-                            if (images != null && images.length() > 0) {
-                                coverUrl = images.getJSONObject(0).optString("url", "");
-                            }
-                        }
-
-                        results.add(new SpotifyTrack(id, uri, name, artist, album, durationMs, coverUrl, previewUrl));
+                        results.add(parseTrack(t));
                     }
                 }
 
@@ -839,6 +860,64 @@ public class AndroidSpotifyClient {
         });
     }
 
+    public void setShuffle(boolean state, String deviceId, ApiCallback<Boolean> callback) {
+        executor.execute(() -> {
+            try {
+                String url = "https://api.spotify.com/v1/me/player/shuffle?state=" + state + buildDeviceQueryParam(deviceId, false);
+                makeAuthenticatedRequest("PUT", url, "");
+                callback.onSuccess(true);
+            } catch (Exception e) {
+                callback.onError(e.getMessage(), 400);
+            }
+        });
+    }
+
+    /** state: "track", "context" oppure "off". */
+    public void setRepeat(String state, String deviceId, ApiCallback<Boolean> callback) {
+        executor.execute(() -> {
+            try {
+                String url = "https://api.spotify.com/v1/me/player/repeat?state=" + state + buildDeviceQueryParam(deviceId, false);
+                makeAuthenticatedRequest("PUT", url, "");
+                callback.onSuccess(true);
+            } catch (Exception e) {
+                callback.onError(e.getMessage(), 400);
+            }
+        });
+    }
+
+    /** Legge lo stato corrente del player (null se nessuna riproduzione attiva, HTTP 204). */
+    public void fetchPlaybackState(ApiCallback<PlaybackSnapshot> callback) {
+        executor.execute(() -> {
+            try {
+                String resp = makeAuthenticatedRequest("GET", "https://api.spotify.com/v1/me/player?additional_types=track", null);
+                if (resp == null || resp.isBlank()) {
+                    callback.onSuccess(null);
+                    return;
+                }
+                JSONObject json = new JSONObject(resp);
+                JSONObject item = json.optJSONObject("item");
+                SpotifyTrack track = item != null ? parseTrack(item) : null;
+                JSONObject dev = json.optJSONObject("device");
+                callback.onSuccess(new PlaybackSnapshot(
+                        json.optBoolean("is_playing", false),
+                        json.optLong("progress_ms", 0),
+                        track != null ? track.durationMs() : 0,
+                        track != null ? track.uri() : "",
+                        track != null ? track.name() : "",
+                        track != null ? track.artist() : "",
+                        track != null ? track.album() : "",
+                        track != null ? track.coverUrl() : "",
+                        dev != null ? dev.optString("id", "") : "",
+                        dev != null ? dev.optString("name", "") : "",
+                        json.optBoolean("shuffle_state", false),
+                        json.optString("repeat_state", "off")
+                ));
+            } catch (Exception e) {
+                callback.onError(e.getMessage(), 500);
+            }
+        });
+    }
+
     public void setVolume(int volumePercent, String deviceId, ApiCallback<Boolean> callback) {
         executor.execute(() -> {
             try {
@@ -871,7 +950,7 @@ public class AndroidSpotifyClient {
     // --- Richieste HTTP Centralizzate con Refresh Automatico su 401 ---
 
     private String makeAuthenticatedRequest(String method, String urlStr, String body) throws Exception {
-        String token = getAccessToken();
+        String token = getValidAccessTokenBlocking();
         if (token == null) {
             throw new IllegalStateException("Non autenticato. Effettua il login.");
         }
@@ -879,15 +958,8 @@ public class AndroidSpotifyClient {
             return makeHttpRequest(method, urlStr, body, token);
         } catch (HttpException e) {
             if (e.statusCode == 401) {
-                // Token scaduto: tenta il refresh sincrono
-                CompletableFuture<String> future = new CompletableFuture<>();
-                refreshAccessToken(new ApiCallback<>() {
-                    @Override
-                    public void onSuccess(String newToken) { future.complete(newToken); }
-                    @Override
-                    public void onError(String msg, int code) { future.completeExceptionally(new Exception(msg)); }
-                });
-                String refreshedToken = future.get(5, TimeUnit.SECONDS);
+                // Token scaduto o revocato: refresh sincrono sullo stesso thread e nuovo tentativo
+                String refreshedToken = refreshTokenSync(true);
                 return makeHttpRequest(method, urlStr, body, refreshedToken);
             }
             throw e;
