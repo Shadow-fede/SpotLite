@@ -47,4 +47,5 @@ fi
 
 echo "sdk.dir=$SDK" > local.properties
 cat "$LOG"
+echo "::notice title=Android SDK::$(grep -o 'path="[^"]*"' "$SDK/platforms/android-37/package.xml" | head -n1) - $(tail -n1 <<< "$("$SDKMANAGER" --version 2>&1)")"
 echo "Android SDK pronto."

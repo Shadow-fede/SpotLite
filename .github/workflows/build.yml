@@ -67,7 +67,14 @@ jobs:
           SPOTLITE_KEY_PASSWORD: ${{ secrets.SPOTLITE_KEY_PASSWORD }}
         run: |
           chmod +x gradlew
-          ./gradlew :app:assembleRelease --stacktrace
+          set +e
+          ./gradlew :app:assembleRelease --stacktrace 2>&1 | tee "$RUNNER_TEMP/gradle.log"
+          STATUS=${PIPESTATUS[0]}
+          if [ "$STATUS" -ne 0 ]; then
+            # Sezione "What went wrong" come annotazione: leggibile anche senza accesso ai log
+            bash .github/scripts/annotate-error.sh "Build APK fallita" "$RUNNER_TEMP/gradle.log"
+          fi
+          exit "$STATUS"
 
       - name: Prepara APK
         run: |
@@ -96,20 +103,14 @@ jobs:
           distribution: temurin
           java-version: ${{ env.JAVA_VERSION }}
 
-      # Il modulo :app viene configurato anche per i task desktop: serve un SDK Android valido
-      # Niente android-actions/setup-android: installa un cmdline-tools del 2023 che non
-      # riconosce i pacchetti dell'API 37. Il runner ubuntu ha gia' un SDK con
-      # cmdline-tools aggiornato: basta aggiungere piattaforma e build-tools.
-      - name: Android SDK (API 37)
-        run: bash .github/scripts/install-android-sdk.sh
-
       - name: Gradle
         uses: gradle/actions/setup-gradle@v4
 
       - name: Build JAR ed esecuzione test
         run: |
           chmod +x gradlew
-          ./gradlew fatJar unitTests --stacktrace
+          # -PdesktopOnly esclude il modulo Android: questo job non richiede l'Android SDK
+          ./gradlew -PdesktopOnly fatJar unitTests --stacktrace
 
       - name: Verifica JAR
         run: |
