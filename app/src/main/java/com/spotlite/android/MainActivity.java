@@ -12,6 +12,7 @@ import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.drawable.GradientDrawable;
 import android.net.ConnectivityManager;
+import android.net.Network;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -112,6 +113,14 @@ public class MainActivity extends AppCompatActivity implements SpotLitePlayerSer
     private WebView playerWebView;
     private boolean isWebPlayerReady = false;
     private String webSdkDeviceId = "";
+    private static final long SDK_RECOVERY_TIMEOUT_MS = 10_000;
+    /** Azioni in attesa che il player web torni pronto dopo un ricollegamento. */
+    private Runnable afterSdkReady, afterSdkFailed;
+    /** Cresce a ogni WebView del player ricreata (letto anche dal thread del bridge JavaScript). */
+    private volatile int webViewGeneration = 0;
+    private ConnectivityManager.NetworkCallback networkCallback;
+    private Network lastDefaultNetwork;
+    private long webPlayerLoadedAt = 0, lastSdkCheckAt = 0;
 
     // Viste generali
     private View ambientBackground;
@@ -290,6 +299,7 @@ public class MainActivity extends AppCompatActivity implements SpotLitePlayerSer
         setupSettings();
         setupBackNavigation();
         initWebPlayer();
+        watchNetworkChanges();
         setAmbientColor(ambientColor, false);
 
         Intent serviceIntent = new Intent(this, SpotLitePlayerService.class);
@@ -312,6 +322,7 @@ public class MainActivity extends AppCompatActivity implements SpotLitePlayerSer
         isResumed = true;
         lastRemotePoll = 0;
         wrappedManager.syncNow();
+        verifyWebPlayerRegistered();
     }
 
     @Override
@@ -330,6 +341,12 @@ public class MainActivity extends AppCompatActivity implements SpotLitePlayerSer
     @Override
     protected void onDestroy() {
         wrappedManager.removeListener(wrappedChanged);
+        if (networkCallback != null) {
+            try {
+                getSystemService(ConnectivityManager.class).unregisterNetworkCallback(networkCallback);
+            } catch (Exception ignored) {}
+            networkCallback = null;
+        }
         handler.removeCallbacksAndMessages(null);
         searchDebounceHandler.removeCallbacksAndMessages(null);
         if (apiClient != null) apiClient.stopLocalAuthServer();
@@ -344,6 +361,46 @@ public class MainActivity extends AppCompatActivity implements SpotLitePlayerSer
         }
         super.onDestroy();
     }
+
+    /**
+     * Quando cambia la rete predefinita (Wi-Fi/dati, Tailscale acceso o spento) il Web Playback SDK
+     * va in errore e il telefono sparisce da Spotify Connect: ricrea subito il player, cosi' il prossimo
+     * brano parte completo invece di ripiegare sull'anteprima.
+     */
+    private void watchNetworkChanges() {
+        ConnectivityManager cm = getSystemService(ConnectivityManager.class);
+        if (cm == null) return;
+        networkCallback = new ConnectivityManager.NetworkCallback() {
+            @Override
+            public void onAvailable(Network network) {
+                runOnUiThread(() -> {
+                    // Dopo lo spegnimento di una VPN la WebView puo' restare convinta di essere offline
+                    // (navigator.onLine = false) e l'SDK non si collega piu': la rete c'e', diciamolo noi.
+                    if (playerWebView != null) playerWebView.setNetworkAvailable(true);
+                    Network previous = lastDefaultNetwork;
+                    lastDefaultNetwork = network;
+                    if (previous != null && !previous.equals(network)) {
+                        handler.removeCallbacks(networkChangedRecovery);
+                        handler.postDelayed(networkChangedRecovery, 3000);
+                    }
+                });
+            }
+        };
+        try {
+            cm.registerDefaultNetworkCallback(networkCallback);
+        } catch (Exception e) {
+            Log.w(TAG, "Impossibile seguire i cambi di rete: " + e.getMessage());
+            networkCallback = null;
+        }
+    }
+
+    private final Runnable networkChangedRecovery = () -> {
+        if (playerWebView == null || !apiClient.isAuthenticated()) return;
+        if (mode == Mode.WEB_SDK && isPlaying) return;
+        if (afterSdkReady != null) return;
+        Log.i(TAG, "[WEB PLAYER] rete cambiata: ricreo la WebView del player");
+        recreateWebPlayer();
+    };
 
     private void requestNotificationPermissionIfNeeded() {
         if (Build.VERSION.SDK_INT >= 33
@@ -542,8 +599,16 @@ public class MainActivity extends AppCompatActivity implements SpotLitePlayerSer
 
     /** Bridge JavaScript → Java. I metodi vengono invocati su un thread in background della WebView. */
     private class WebBridge {
+        /** WebView a cui appartiene: gli eventi di una WebView gia' sostituita vengono ignorati. */
+        private final int generation;
+
+        WebBridge(int generation) { this.generation = generation; }
+
+        private boolean stale() { return generation != webViewGeneration; }
+
         @JavascriptInterface
         public String getToken() {
+            if (stale()) return "";
             String t = apiClient.getValidAccessTokenBlocking();
             return t != null ? t : "";
         }
@@ -551,25 +616,37 @@ public class MainActivity extends AppCompatActivity implements SpotLitePlayerSer
         @JavascriptInterface
         public void onDeviceReady(String deviceId) {
             runOnUiThread(() -> {
+                if (stale()) return;
                 Log.i(TAG, "[WEB PLAYER] pronto, device_id=" + deviceId);
+                String previous = webSdkDeviceId;
                 isWebPlayerReady = true;
                 webSdkDeviceId = deviceId;
-                if (activeDeviceId.isBlank()) {
+                // Dopo un ricollegamento il vecchio device_id non esiste piu': passa al nuovo
+                if (activeDeviceId.isBlank() || activeDeviceId.equals(previous)) {
                     activeDeviceId = deviceId;
                     activeDeviceName = "Questo telefono";
                 }
                 renderDevice();
+                handler.removeCallbacks(sdkRecoveryTimeout);
+                Runnable then = afterSdkReady;
+                afterSdkReady = null;
+                afterSdkFailed = null;
+                if (then != null) then.run();
             });
         }
 
         @JavascriptInterface
         public void onDeviceNotReady(String deviceId) {
-            runOnUiThread(() -> isWebPlayerReady = false);
+            runOnUiThread(() -> {
+                if (stale()) return;
+                Log.w(TAG, "[WEB PLAYER] non pronto, device_id=" + deviceId);
+                isWebPlayerReady = false;
+            });
         }
 
         @JavascriptInterface
         public void onState(String json) {
-            runOnUiThread(() -> handleSdkState(json));
+            runOnUiThread(() -> { if (!stale()) handleSdkState(json); });
         }
 
         @JavascriptInterface
@@ -581,6 +658,7 @@ public class MainActivity extends AppCompatActivity implements SpotLitePlayerSer
 
         @JavascriptInterface
         public void onPlayerError(String error) {
+            if (stale()) return;
             Log.w(TAG, "[WEB PLAYER] errore: " + error);
             if (error != null && (error.startsWith("account") || error.startsWith("init"))) {
                 runOnUiThread(() -> isWebPlayerReady = false);
@@ -595,13 +673,53 @@ public class MainActivity extends AppCompatActivity implements SpotLitePlayerSer
 
     private void initWebPlayer() {
         playerWebView = findViewById(R.id.playerWebView);
-        WebSettings s = playerWebView.getSettings();
+        configureWebView(playerWebView);
+        if (apiClient.isAuthenticated()) loadWebPlayer();
+    }
+
+    /**
+     * Sostituisce la WebView del player con una nuova e ricarica il Web Playback SDK.
+     * Dopo un cambio di rete (per esempio accendendo o spegnendo Tailscale) l'SDK va in errore e,
+     * ricaricato nella stessa WebView, non torna piu' pronto: serve una WebView nuova.
+     */
+    private void recreateWebPlayer() {
+        WebView old = playerWebView;
+        if (old == null || !(old.getParent() instanceof ViewGroup)) {
+            loadWebPlayer();
+            return;
+        }
+        ViewGroup parent = (ViewGroup) old.getParent();
+        int index = parent.indexOfChild(old);
+        ViewGroup.LayoutParams lp = old.getLayoutParams();
+        float alpha = old.getAlpha();
+        webViewGeneration++;
+        isWebPlayerReady = false;
+        parent.removeView(old);
+        try {
+            old.removeJavascriptInterface("SpotLiteBridge");
+            old.loadUrl("about:blank");
+            old.destroy();
+        } catch (Exception e) {
+            Log.w(TAG, "[WEB PLAYER] chiusura della vecchia WebView: " + e.getMessage());
+        }
+        WebView fresh = new WebView(this);
+        fresh.setId(R.id.playerWebView);
+        fresh.setAlpha(alpha);
+        parent.addView(fresh, index, lp);
+        playerWebView = fresh;
+        configureWebView(fresh);
+        Log.i(TAG, "[WEB PLAYER] WebView ricreata");
+        loadWebPlayer();
+    }
+
+    private void configureWebView(WebView view) {
+        WebSettings s = view.getSettings();
         s.setJavaScriptEnabled(true);
         s.setDomStorageEnabled(true);
         s.setMediaPlaybackRequiresUserGesture(false);
         s.setUserAgentString("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36");
-        playerWebView.addJavascriptInterface(new WebBridge(), "SpotLiteBridge");
-        playerWebView.setWebChromeClient(new WebChromeClient() {
+        view.addJavascriptInterface(new WebBridge(webViewGeneration), "SpotLiteBridge");
+        view.setWebChromeClient(new WebChromeClient() {
             @Override
             public void onPermissionRequest(final PermissionRequest request) {
                 runOnUiThread(() -> {
@@ -621,8 +739,7 @@ public class MainActivity extends AppCompatActivity implements SpotLitePlayerSer
                 return true;
             }
         });
-        playerWebView.setWebViewClient(new WebViewClient());
-        if (apiClient.isAuthenticated()) loadWebPlayer();
+        view.setWebViewClient(new WebViewClient());
     }
 
     private void loadWebPlayer() {
@@ -630,6 +747,7 @@ public class MainActivity extends AppCompatActivity implements SpotLitePlayerSer
         String js = ""
                 + "var spotifyPlayer=null,playerInitialized=false;"
                 + "function log(m){try{SpotLiteBridge.log(String(m));}catch(e){}}"
+                + "log('online='+navigator.onLine);window.addEventListener('online',function(){log('evento online');});window.addEventListener('offline',function(){log('evento offline');});"
                 + "function report(s){"
                 + " if(!s||!s.track_window||!s.track_window.current_track){SpotLiteBridge.onState('null');return;}"
                 + " var t=s.track_window.current_track,img='',best=0;"
@@ -643,13 +761,13 @@ public class MainActivity extends AppCompatActivity implements SpotLitePlayerSer
                 + " if(playerInitialized||typeof Spotify==='undefined'||!Spotify.Player)return;"
                 + " playerInitialized=true;"
                 + " spotifyPlayer=new Spotify.Player({name:'SpotLite Android',volume:" + (apiClient.getSavedVolume() / 100.0) + ","
-                + "  getOAuthToken:function(cb){var t=SpotLiteBridge.getToken();if(t&&t.length>10)cb(t);else log('token assente');}});"
+                + "  getOAuthToken:function(cb){log('token richiesto');var t=SpotLiteBridge.getToken();if(t&&t.length>10)cb(t);else log('token assente');}});"
                 + " spotifyPlayer.addListener('ready',function(d){SpotLiteBridge.onDeviceReady(d.device_id);});"
                 + " spotifyPlayer.addListener('not_ready',function(d){SpotLiteBridge.onDeviceNotReady(d.device_id);});"
                 + " spotifyPlayer.addListener('player_state_changed',report);"
                 + " ['initialization_error','authentication_error','account_error','playback_error'].forEach(function(n){"
                 + "  spotifyPlayer.addListener(n,function(e){SpotLiteBridge.onPlayerError(n.split('_')[0]+': '+e.message);});});"
-                + " spotifyPlayer.connect();"
+                + " spotifyPlayer.connect().then(function(ok){log('connect: '+ok);});"
                 + " setInterval(function(){if(spotifyPlayer){spotifyPlayer.getCurrentState().then(function(s){if(s)report(s);});}},1000);"
                 + "}"
                 + "window.slSeek=function(ms){if(spotifyPlayer){spotifyPlayer.seek(ms).catch(function(){SpotLiteBridge.onSeekFailed(ms);});}else{SpotLiteBridge.onSeekFailed(ms);}};"
@@ -663,7 +781,65 @@ public class MainActivity extends AppCompatActivity implements SpotLitePlayerSer
                 + "<script>" + js + "</script>"
                 + "<script src='https://sdk.scdn.co/spotify-player.js'></script></body></html>";
         isWebPlayerReady = false;
+        webPlayerLoadedAt = now();
+        if (hasNetwork()) playerWebView.setNetworkAvailable(true);
         playerWebView.loadDataWithBaseURL("https://sdk.scdn.co", html, "text/html", "UTF-8", null);
+    }
+
+    /**
+     * Ricarica il player web e, appena Spotify lo registra di nuovo, esegue {@code onReady};
+     * se non torna pronto entro {@link #SDK_RECOVERY_TIMEOUT_MS} esegue {@code onFail}.
+     * Serve quando il dispositivo "SpotLite Android" sparisce da Spotify Connect (cambio di rete,
+     * VPN come Tailscale, WebView sospesa a lungo): senza ricollegarlo ogni brano finirebbe sull'audio locale.
+     */
+    private void recoverWebPlayerThen(Runnable onReady, Runnable onFail) {
+        handler.removeCallbacks(sdkRecoveryTimeout);
+        afterSdkReady = onReady;
+        afterSdkFailed = onFail;
+        recreateWebPlayer();
+        handler.postDelayed(sdkRecoveryTimeout, SDK_RECOVERY_TIMEOUT_MS);
+    }
+
+    private final Runnable sdkRecoveryTimeout = () -> {
+        Runnable fail = afterSdkFailed;
+        afterSdkReady = null;
+        afterSdkFailed = null;
+        Log.w(TAG, "[WEB PLAYER] non tornato pronto entro " + SDK_RECOVERY_TIMEOUT_MS + " ms");
+        if (fail != null) fail.run();
+    };
+
+    /**
+     * Al ritorno nell'app controlla che il player del telefono sia ancora tra i dispositivi Spotify Connect;
+     * se e' sparito lo ricarica subito, cosi' il prossimo brano parte completo.
+     */
+    private void verifyWebPlayerRegistered() {
+        if (playerWebView == null || !apiClient.isAuthenticated()) return;
+        if (mode == Mode.WEB_SDK && isPlaying) return;
+        if (afterSdkReady != null) return;
+        long t = now();
+        if (t - webPlayerLoadedAt < 20_000 || t - lastSdkCheckAt < 60_000) return;
+        lastSdkCheckAt = t;
+        final String id = webSdkDeviceId;
+        apiClient.fetchConnectDevices(new AndroidSpotifyClient.ApiCallback<>() {
+            @Override
+            public void onSuccess(List<AndroidSpotifyClient.SpotifyDevice> devices) {
+                runOnUiThread(() -> {
+                    if (!id.equals(webSdkDeviceId) || afterSdkReady != null) return;
+                    if (mode == Mode.WEB_SDK && isPlaying) return;
+                    boolean found = false;
+                    if (devices != null) for (AndroidSpotifyClient.SpotifyDevice d : devices) {
+                        if (d.id().equals(id)) { found = true; break; }
+                    }
+                    if (!found) {
+                        Log.i(TAG, "[WEB PLAYER] non registrato su Spotify Connect: lo ricarico");
+                        recreateWebPlayer();
+                    }
+                });
+            }
+
+            @Override
+            public void onError(String message, int statusCode) {}
+        });
     }
 
     private void js(String code) {
@@ -963,6 +1139,14 @@ public class MainActivity extends AppCompatActivity implements SpotLitePlayerSer
     }
 
     private void startTrackPlayback(AndroidSpotifyClient.SpotifyTrack track, long startPosMs) {
+        startTrackPlayback(track, startPosMs, true);
+    }
+
+    /**
+     * @param recoverSdk se Spotify Connect non trova nessun dispositivo, ricollega prima il player del telefono
+     *                   e riprova una volta; solo dopo ripiega sull'audio locale
+     */
+    private void startTrackPlayback(AndroidSpotifyClient.SpotifyTrack track, long startPosMs, boolean recoverSdk) {
         if (track == null) return;
         setCurrentTrack(track);
         durationMs = track.durationMs();
@@ -1014,6 +1198,15 @@ public class MainActivity extends AppCompatActivity implements SpotLitePlayerSer
             public void onError(String msg, int code) {
                 runOnUiThread(() -> {
                     if (!sameUri(currentUri, track.uri())) return;
+                    if (code == 404 && recoverSdk && playerWebView != null) {
+                        // Nessun dispositivo raggiungibile: il player del telefono si e' scollegato da Spotify
+                        Log.i(TAG, "[CONNECT] nessun dispositivo (" + msg + "): ricollego il player del telefono");
+                        if (!targetDevice.isBlank() && !targetDevice.equals(webSdkDeviceId)) activeDeviceId = "";
+                        recoverWebPlayerThen(
+                                () -> { if (sameUri(currentUri, track.uri())) startTrackPlayback(track, startPosMs, false); },
+                                () -> { if (sameUri(currentUri, track.uri())) playFallbackAudioStream(track); });
+                        return;
+                    }
                     Log.d(TAG, "[CONNECT] non disponibile (" + msg + "): uso l'audio locale");
                     if (code == 403) toast("Spotify Connect richiede Premium: uso l'audio locale");
                     playFallbackAudioStream(track);
@@ -1578,6 +1771,9 @@ public class MainActivity extends AppCompatActivity implements SpotLitePlayerSer
             apiClient.logout();
             isWebPlayerReady = false;
             webSdkDeviceId = "";
+            handler.removeCallbacks(sdkRecoveryTimeout);
+            afterSdkReady = null;
+            afterSdkFailed = null;
             activeDeviceId = "";
             activeDeviceName = "";
             if (mode != Mode.LOCAL) mode = Mode.NONE;
@@ -1847,6 +2043,15 @@ public class MainActivity extends AppCompatActivity implements SpotLitePlayerSer
             case AndroidSpotifyClient.QUALITY_HIGH -> AudioStreamResolver.Quality.HIGH;
             default -> isMeteredNetwork() ? AudioStreamResolver.Quality.NORMAL : AudioStreamResolver.Quality.HIGH;
         };
+    }
+
+    private boolean hasNetwork() {
+        try {
+            ConnectivityManager cm = getSystemService(ConnectivityManager.class);
+            return cm != null && cm.getActiveNetwork() != null;
+        } catch (Exception e) {
+            return true;
+        }
     }
 
     private boolean isMeteredNetwork() {
