@@ -7,7 +7,11 @@ import org.apache.logging.log4j.Logger;
 
 import java.io.File;
 import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -60,6 +64,7 @@ public class BackgroundPlayerEngine {
             this.process = pb.start();
             this.isRunning.set(true);
             logger.info("[BACKGROUND PLAYER] Processo browser avviato con PID: {}", process.pid());
+            hideFromTaskbar(process.pid());
             System.out.println("[BackgroundPlayer] Player audio avviato in background con: " + browserExe.getName());
 
             // Hook per chiusura pulita del processo
@@ -88,6 +93,43 @@ public class BackgroundPlayerEngine {
         isRunning.set(false);
         logger.info("[BACKGROUND PLAYER] Player in background terminato.");
         System.out.println("[BackgroundPlayer] Player audio in background arrestato.");
+    }
+
+    /**
+     * Su Windows la finestra del player (fuori schermo, 1x1) compariva comunque nella barra delle applicazioni
+     * con l'icona generica del globo. Lo script hide_taskbar.ps1 la trasforma in "tool window": resta aperta
+     * (l'audio continua) ma non appare piu' ne' nella barra ne' in Alt+Tab. Gira in background senza finestra.
+     */
+    private void hideFromTaskbar(long pid) {
+        if (!System.getProperty("os.name", "").toLowerCase().contains("win")) return;
+        Thread t = new Thread(() -> {
+            try {
+                Path script = AppConfig.getCacheDir().resolve("hide_taskbar.ps1");
+                try (InputStream in = BackgroundPlayerEngine.class.getResourceAsStream("/hide_taskbar.ps1")) {
+                    if (in == null) {
+                        logger.warn("[BACKGROUND PLAYER] Script hide_taskbar.ps1 non trovato nelle risorse");
+                        return;
+                    }
+                    Files.createDirectories(script.getParent());
+                    Files.copy(in, script, StandardCopyOption.REPLACE_EXISTING);
+                }
+                Process p = new ProcessBuilder("powershell.exe", "-NoProfile", "-NonInteractive",
+                        "-ExecutionPolicy", "Bypass", "-File", script.toAbsolutePath().toString(), String.valueOf(pid), "30")
+                        .redirectErrorStream(true)
+                        .start();
+                String out = new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8).trim();
+                int code = p.waitFor();
+                if (code == 0) {
+                    logger.info("[BACKGROUND PLAYER] Finestra del player tolta dalla barra delle applicazioni ({})", out);
+                } else {
+                    logger.warn("[BACKGROUND PLAYER] Finestra del player non nascosta (codice {}): {}", code, out);
+                }
+            } catch (Exception e) {
+                logger.warn("[BACKGROUND PLAYER] Impossibile togliere il player dalla barra: {}", e.getMessage());
+            }
+        }, "SpotLite-HidePlayerWindow");
+        t.setDaemon(true);
+        t.start();
     }
 
     public synchronized boolean isRunning() {
