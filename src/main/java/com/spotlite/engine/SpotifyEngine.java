@@ -71,6 +71,8 @@ public class SpotifyEngine {
     private int pendingVolumePct = -1;
     private long pendingVolumeAt = 0;
     private static final long VOLUME_GUARD_MS = 5000;
+    /** Il volume salvato alla chiusura e' gia' stato riapplicato in questa sessione. */
+    private boolean startupVolumeRestored = false;
     private long playStateGuardUntil = 0;
 
     public SpotifyEngine(AppConfig config, WrappedTracker tracker) {
@@ -86,6 +88,7 @@ public class SpotifyEngine {
         CompletableFuture.runAsync(this.librespotEngine::start);
         CompletableFuture.runAsync(this.backgroundPlayer::start);
         this.volume = config.getInitialVolume();
+        this.audioPlayer.setVolume((float) (this.volume / 65535.0));
 
         // Configura callback centralizzato per il refresh del token su HTTP 401
         this.apiClient.setTokenRefreshCallback(this::getRefreshedAccessToken);
@@ -321,6 +324,7 @@ public class SpotifyEngine {
         this.shuffle = status.shuffle();
         this.repeat = status.repeat();
         int reportedVol = status.volumePercent();
+        restoreSavedVolumeOnce(status, reportedVol, now);
         if (pendingVolumePct >= 0) {
             if (Math.abs(reportedVol - pendingVolumePct) <= 2 || now - pendingVolumeAt > VOLUME_GUARD_MS) {
                 pendingVolumePct = -1;
@@ -585,6 +589,34 @@ public class SpotifyEngine {
             try { Thread.sleep(180); } catch (InterruptedException e) { Thread.currentThread().interrupt(); break; }
         }
         return PlayResult.ok(n == 1 ? "Brano successivo" : "Saltati " + n + " brani");
+    }
+
+    /**
+     * Al primo stato ricevuto dopo l'avvio riporta il volume a quello salvato alla chiusura precedente,
+     * se il dispositivo attivo e' uno dei player di SpotLite (Web Connect o librespot) e Spotify ne riporta
+     * un altro. Il volume di altri dispositivi (telefono, casse) non viene toccato.
+     */
+    private void restoreSavedVolumeOnce(SpotifyApiClient.PlaybackStatus status, int reportedVol, long now) {
+        if (startupVolumeRestored || reportedVol < 0) return;
+        String devId = status.deviceId();
+        if (devId == null || devId.isBlank()) return;
+        startupVolumeRestored = true;
+        if (!isSpotLiteDevice(status.deviceName())) return;
+        int savedPct = (int) Math.round(config.getInitialVolume() / 65535.0 * 100.0);
+        if (Math.abs(reportedVol - savedPct) <= 2) return;
+        logger.info("[ENGINE PLAYER] Ripristino volume salvato: {}% (il dispositivo riportava {}%)", savedPct, reportedVol);
+        this.volume = config.getInitialVolume();
+        pendingVolumePct = savedPct;
+        pendingVolumeAt = now;
+        CompletableFuture.runAsync(() -> {
+            String token = getAccessToken();
+            if (token != null) apiClient.setVolume(token, savedPct, devId);
+        });
+    }
+
+    private boolean isSpotLiteDevice(String name) {
+        if (name == null || name.isBlank()) return false;
+        return name.contains("SpotLite") || name.startsWith(config.getDeviceName());
     }
 
     /**
@@ -995,7 +1027,7 @@ public class SpotifyEngine {
                                                     logToServer('Errore fetch /current-token: ' + err.message, 'error');
                                                 });
                                         },
-                                        volume: 0.8
+                                        volume: __SPOTLITE_VOLUME__
                                     });
 
                                     spotifyPlayer.addListener('ready', function(data) {
@@ -1105,6 +1137,9 @@ public class SpotifyEngine {
                         </body>
                         </html>
                         """;
+                // Il player parte con il volume salvato alla chiusura precedente (non con un valore fisso)
+                double savedVolume = Math.max(0.0, Math.min(1.0, config.getInitialVolume() / 65535.0));
+                html = html.replace("__SPOTLITE_VOLUME__", String.format(java.util.Locale.ROOT, "%.3f", savedVolume));
 
                 byte[] bytes = html.getBytes(StandardCharsets.UTF_8);
                 exchange.getResponseHeaders().set("Content-Type", "text/html; charset=utf-8");
@@ -1269,7 +1304,6 @@ public class SpotifyEngine {
         this.config.setDeviceName(newConfig.getDeviceName());
         this.config.setBitrate(newConfig.getBitrate());
         this.config.setClientId(newConfig.getClientId());
-        this.config.setInitialVolume(newConfig.getInitialVolume());
         this.config.setPreferredUi(newConfig.getPreferredUi());
         this.config.setIncludeCollaborativePlaylists(newConfig.isIncludeCollaborativePlaylists());
         boolean wrappedChanged = !this.config.getWrappedServerUrl().equals(newConfig.getWrappedServerUrl())
@@ -1303,6 +1337,16 @@ public class SpotifyEngine {
         if (tracker != null) {
             synchronized (this) { finishCurrentTrack(); }
             tracker.shutdown();
+        }
+        // Salva il volume di chiusura anche se e' stato cambiato da fuori (per esempio da Spotify sul telefono
+        // mentre suonava il player di SpotLite), cosi' alla prossima apertura riparte da li'
+        synchronized (this) {
+            if (config != null && startupVolumeRestored && isSpotLiteDevice(activeDevice)
+                    && config.getInitialVolume() != volume) {
+                config.setInitialVolume(volume);
+                config.save();
+                logger.info("[ENGINE] Volume di chiusura salvato: {}%", Math.round(volume / 65535.0 * 100));
+            }
         }
         if (backgroundPlayer != null) {
             logger.info("[ENGINE] Arresto background player...");
