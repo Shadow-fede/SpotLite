@@ -249,6 +249,7 @@ public class MainActivity extends AppCompatActivity implements SpotLitePlayerSer
     private final Handler handler = new Handler(Looper.getMainLooper());
     private boolean isResumed = false;
     private long lastRemotePoll = 0;
+    private long lastRateLimitNoticeAt = 0;
     private long lastServiceSync = 0;
 
     private final ServiceConnection serviceConnection = new ServiceConnection() {
@@ -1209,10 +1210,20 @@ public class MainActivity extends AppCompatActivity implements SpotLitePlayerSer
                     }
                     Log.d(TAG, "[CONNECT] non disponibile (" + msg + "): uso l'audio locale");
                     if (code == 403) toast("Spotify Connect richiede Premium: uso l'audio locale");
+                    if (code == 429) showRateLimitNotice();
                     playFallbackAudioStream(track);
                 });
             }
         });
+    }
+
+    /** Spotify ha bloccato il Client ID (429): spiega perche' si sente solo l'anteprima, al massimo una volta al minuto. */
+    private void showRateLimitNotice() {
+        if (now() - lastRateLimitNoticeAt < 60_000) return;
+        lastRateLimitNoticeAt = now();
+        long secs = apiClient.getRateLimitRemainingSeconds();
+        String wait = secs > 0 ? " per altre " + AndroidSpotifyClient.formatWait(secs) : "";
+        toast("Spotify ha bloccato le richieste di questo Client ID" + wait + ": riproduco solo l'anteprima");
     }
 
     private void playFallbackAudioStream(AndroidSpotifyClient.SpotifyTrack track) {

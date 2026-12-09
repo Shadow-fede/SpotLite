@@ -75,6 +75,18 @@ public class SpotifyEngine {
     private boolean startupVolumeRestored = false;
     private long playStateGuardUntil = 0;
 
+    // Frequenza delle richieste a Spotify. I Client ID in Development Mode hanno una quota bassa:
+    // superarla porta a un blocco 429 di molte ore, valido per tutti i dispositivi che usano quel Client ID.
+    private static final long TICK_MS = 1000;
+    private static final long PLAYING_POLL_MS = 5000;
+    private static final long IDLE_POLL_MS = 15000;
+    private static final long TRACK_END_MARGIN_MS = 800;
+    private static final long COMMAND_SETTLE_MS = 600;
+    private static final long DEVICES_POLL_MS = 60000;
+    private static final long DEVICES_SETTLE_MS = 1500;
+    private volatile long lastPlayerPollAt = 0, nextPlayerPollAt = 0, lastDevicesPollAt = 0;
+    private volatile boolean lastPollHadStatus = false;
+
     public SpotifyEngine(AppConfig config, WrappedTracker tracker) {
         this.config = config;
         this.tracker = tracker;
@@ -113,8 +125,8 @@ public class SpotifyEngine {
             setConnectionStatus(new ConnectionStatus.WaitingForConnect(config.getDeviceName()));
         }
 
-        // Polling riproduzione e dispositivi Connect ogni 1.2 secondi
-        scheduler.scheduleWithFixedDelay(this::syncLoop, 1, 1200, TimeUnit.MILLISECONDS);
+        // Ciclo di sincronizzazione: le richieste a Spotify partono solo quando servono (vedi syncLoop)
+        scheduler.scheduleWithFixedDelay(this::syncLoop, 1, TICK_MS, TimeUnit.MILLISECONDS);
     }
 
     public void addListener(EngineListener l) {
@@ -233,21 +245,49 @@ public class SpotifyEngine {
 
     // --- Sincronizzazione Riproduzione & Dispositivi Spotify Connect ---
 
+    /**
+     * Ogni quanto chiedere lo stato a Spotify. Tra un polling e l'altro la posizione è interpolata,
+     * quindi basta un intervallo largo; verso la fine del brano si chiede subito dopo il cambio.
+     */
+    private synchronized long nextPlayerPollDelay() {
+        if (playbackState != PlaybackState.PLAYING) return IDLE_POLL_MS;
+        long dur = currentTrack.getDurationMs();
+        if (dur <= 0) return PLAYING_POLL_MS;
+        long remaining = dur - getInterpolatedPositionMs();
+        return Math.max(TICK_MS, Math.min(PLAYING_POLL_MS, remaining + TRACK_END_MARGIN_MS));
+    }
+
     private void syncLoop() {
         if (!isRunning) return;
         monitor.update();
 
-        String token = getAccessToken();
+        // Durante un blocco 429 non si chiede nulla a Spotify: ogni richiesta allungherebbe il blocco
+        String token = apiClient.isRateLimited() ? null : getAccessToken();
         if (token != null) {
-            // 1. Sincronizzazione stato riproduzione
-            SpotifyApiClient.PlaybackStatus status = apiClient.getCurrentlyPlaying(token);
-            if (status != null) {
-                handlePlaybackUpdate(status);
-            } else if (audioPlayer.isPlaying()) {
+            long now = System.currentTimeMillis();
+            long lastCommand = apiClient.getLastPlayerCommandAt();
+
+            // 1. Stato riproduzione: poco dopo un comando, verso la fine del brano e a intervalli regolari
+            boolean afterCommand = lastCommand > lastPlayerPollAt && now - lastCommand >= COMMAND_SETTLE_MS;
+            if (afterCommand || now >= nextPlayerPollAt) {
+                lastPlayerPollAt = now;
+                SpotifyApiClient.PlaybackStatus status = apiClient.getCurrentlyPlaying(token);
+                lastPollHadStatus = status != null;
+                if (status != null) {
+                    handlePlaybackUpdate(status);
+                } else if (audioPlayer.isPlaying()) {
+                    handleLocalPlaybackUpdate();
+                }
+                nextPlayerPollAt = System.currentTimeMillis() + nextPlayerPollDelay();
+            } else if (!lastPollHadStatus && audioPlayer.isPlaying()) {
                 handleLocalPlaybackUpdate();
             }
 
-            // 2. Sincronizzazione elenco dispositivi Connect (GET /v1/me/player/devices)
+            // 2. Elenco dispositivi Connect (GET /v1/me/player/devices): cambia di rado, il dispositivo
+            //    attivo arriva già con lo stato di riproduzione
+            boolean devicesAfterCommand = lastCommand > lastDevicesPollAt && now - lastCommand >= DEVICES_SETTLE_MS;
+            if (!devicesAfterCommand && now - lastDevicesPollAt < DEVICES_POLL_MS) return;
+            lastDevicesPollAt = now;
             try {
                 List<SpotifyDevice> devs = apiClient.getAvailableDevices(token);
                 this.availableDevices = new CopyOnWriteArrayList<>(devs);
@@ -1322,6 +1362,7 @@ public class SpotifyEngine {
         }
 
         if (clientIdChanged) {
+            apiClient.clearRateLimit();
             disconnect();
         }
         notifyListeners();

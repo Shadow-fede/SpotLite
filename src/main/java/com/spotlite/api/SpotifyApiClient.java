@@ -35,6 +35,7 @@ public class SpotifyApiClient {
 
     private final HttpClient httpClient;
     private volatile Instant rateLimitedUntil = null;
+    private volatile long lastPlayerCommandAt = 0;
     private final List<ApiLogEntry> diagnosticLogs = new CopyOnWriteArrayList<>();
     private static final int MAX_LOGS = 100;
 
@@ -134,6 +135,25 @@ public class SpotifyApiClient {
         return false;
     }
 
+    /** Il blocco 429 vale per il Client ID che lo ha ricevuto: va azzerato quando si passa a un altro. */
+    public void clearRateLimit() {
+        rateLimitedUntil = null;
+    }
+
+    /** Istante dell'ultimo comando inviato al player (play, pausa, seek, trasferimento...), 0 se nessuno. */
+    public long getLastPlayerCommandAt() {
+        return lastPlayerCommandAt;
+    }
+
+    /** Messaggio per l'utente con l'attesa in ore e minuti (Spotify può bloccare un Client ID per quasi un giorno). */
+    public static String rateLimitMessage(long seconds) {
+        String wait;
+        if (seconds >= 3600) wait = (seconds / 3600) + " h " + ((seconds % 3600) / 60) + " min";
+        else if (seconds >= 60) wait = ((seconds + 59) / 60) + " min";
+        else wait = seconds + " s";
+        return "Spotify ha bloccato temporaneamente le richieste di questo Client ID (429). Riprova tra " + wait + ".";
+    }
+
     public long getRateLimitRemainingSeconds() {
         Instant until = rateLimitedUntil;
         if (until != null && Instant.now().isBefore(until)) {
@@ -181,11 +201,14 @@ public class SpotifyApiClient {
         if (isRateLimited()) {
             long remaining = getRateLimitRemainingSeconds();
             logger.warn("[RATE LIMIT ACTIVE] Bloccata richiesta prima dell'invio. Attesa richiesta: {}s", remaining);
-            throw new SpotifyApiException(429, "Spotify Rate Limit attivo. Riprova tra " + remaining + " secondi.", "RATE_LIMITED", remaining);
+            throw new SpotifyApiException(429, rateLimitMessage(remaining), "RATE_LIMITED", remaining);
         }
 
         HttpRequest req = reqBuilder.header("Authorization", "Bearer " + token).build();
         Instant startTime = Instant.now();
+        if (!"GET".equals(req.method()) && req.uri().getPath().startsWith("/v1/me/player")) {
+            lastPlayerCommandAt = System.currentTimeMillis();
+        }
 
         logger.info("--> [OUTGOING HTTP] {} {}", req.method(), req.uri());
         if (logger.isDebugEnabled()) {
@@ -247,7 +270,7 @@ public class SpotifyApiClient {
             long retry = getRateLimitRemainingSeconds();
             String reason = isQuota ? "QUOTA_EXCEEDED" : "RATE_LIMITED";
             logger.warn("<-- [HTTP 429 RATE LIMIT] {} {} ({} ms) | Retry: {}s, Quota={}", req.method(), req.uri(), durationMs, retry, isQuota);
-            throw new SpotifyApiException(429, "Troppe richieste (429). Attendi " + retry + " secondi prima di riprovare.", reason, retry);
+            throw new SpotifyApiException(429, rateLimitMessage(retry), reason, retry);
         } else if (statusCode >= 500) {
             logger.error("<-- [HTTP {} SERVER ERROR] {} {} ({} ms) | Body: {}", statusCode, req.method(), req.uri(), durationMs, resp.body());
             throw new SpotifyApiException(statusCode, "Errore server temporaneo di Spotify. Riprova tra poco.", "SERVER_ERROR", 0);
@@ -724,13 +747,14 @@ public class SpotifyApiClient {
         if (isRateLimited()) {
             long rem = getRateLimitRemainingSeconds();
             logger.warn("[PLAYER COMMAND BLOCKED] Rate limit attivo. Attesa: {}s", rem);
-            return new PlayerCommandResult(false, 429, "Rate limit attivo. Riprova tra " + rem + "s", "RATE_LIMITED");
+            return new PlayerCommandResult(false, 429, rateLimitMessage(rem), "RATE_LIMITED");
         }
 
         try {
             HttpRequest req = reqBuilder.header("Authorization", "Bearer " + token).build();
             Instant start = Instant.now();
             logger.info("--> [PLAYER COMMAND] {} {}", req.method(), req.uri());
+            lastPlayerCommandAt = System.currentTimeMillis();
 
             HttpResponse<String> resp = httpClient.send(req, HttpResponse.BodyHandlers.ofString());
             long durationMs = Duration.between(start, Instant.now()).toMillis();

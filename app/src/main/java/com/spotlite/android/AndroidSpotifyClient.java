@@ -41,6 +41,8 @@ public class AndroidSpotifyClient {
 
     private final Context context;
     private final SharedPreferences prefs;
+    /** Fine del blocco 429 ricevuto da Spotify (ms), 0 se nessun blocco. */
+    private volatile long rateLimitedUntil = 0;
     private final ExecutorService executor = Executors.newFixedThreadPool(4);
 
     public record PkcePair(String verifier, String challenge) {}
@@ -314,7 +316,24 @@ public class AndroidSpotifyClient {
     }
 
     public void setCustomClientId(String clientId) {
-        prefs.edit().putString("custom_client_id", clientId != null ? clientId.trim() : "").apply();
+        String next = clientId != null ? clientId.trim() : "";
+        boolean changed = !next.equalsIgnoreCase(prefs.getString("custom_client_id", ""));
+        prefs.edit().putString("custom_client_id", next).apply();
+        // Il blocco 429 riguarda il Client ID che lo ha ricevuto
+        if (changed) rateLimitedUntil = 0;
+    }
+
+    /** Secondi che mancano alla fine del blocco 429 di Spotify, 0 se non c'e' blocco. */
+    public long getRateLimitRemainingSeconds() {
+        long left = rateLimitedUntil - System.currentTimeMillis();
+        return left > 0 ? (left + 999) / 1000 : 0;
+    }
+
+    /** Attesa in ore e minuti, per i messaggi all'utente. */
+    public static String formatWait(long seconds) {
+        if (seconds >= 3600) return (seconds / 3600) + " h " + ((seconds % 3600) / 60) + " min";
+        if (seconds >= 60) return ((seconds + 59) / 60) + " min";
+        return seconds + " s";
     }
 
     public String getAccessToken() {
@@ -1050,6 +1069,11 @@ public class AndroidSpotifyClient {
     }
 
     private String makeHttpRequest(String method, String urlStr, String body, String bearerToken) throws Exception {
+        // Durante un blocco 429 le richieste non partono: ognuna allungherebbe il blocco
+        boolean webApi = urlStr.startsWith("https://api.spotify.com/");
+        if (webApi && getRateLimitRemainingSeconds() > 0) {
+            throw new HttpException(429, "RATE_LIMITED");
+        }
         URL url = new URL(urlStr);
         HttpURLConnection conn = (HttpURLConnection) url.openConnection();
         conn.setRequestMethod(method);
@@ -1073,6 +1097,12 @@ public class AndroidSpotifyClient {
         }
 
         int code = conn.getResponseCode();
+        if (code == 429 && webApi) {
+            long retrySecs = 30;
+            try { retrySecs = Long.parseLong(conn.getHeaderField("Retry-After").trim()); } catch (Exception ignored) {}
+            rateLimitedUntil = System.currentTimeMillis() + Math.max(1, retrySecs) * 1000;
+            Log.w(TAG, "[RATE LIMIT 429] Spotify blocca le richieste per " + retrySecs + " s");
+        }
         InputStream is = (code >= 200 && code < 300) ? conn.getInputStream() : conn.getErrorStream();
         String response = "";
         if (is != null) {

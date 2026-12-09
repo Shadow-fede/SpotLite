@@ -281,7 +281,11 @@ public class SpotLiteGuiApp extends JFrame implements SpotifyEngine.EngineListen
                 refreshWrapped();
                 engine.getTracker().syncNow();
             }
-            case "DEVICES" -> refreshDevices();
+            case "DEVICES" -> {
+                // L'elenco si aggiorna da solo solo ogni minuto: aprendo la pagina lo si chiede subito
+                refreshDevices();
+                if (engine.getAccessToken() != null && !engine.getApiClient().isRateLimited()) refreshDeviceList(false);
+            }
             case "QUEUE" -> refreshQueue(true);
             case "LYRICS" -> loadLyricsForCurrent();
             default -> { }
