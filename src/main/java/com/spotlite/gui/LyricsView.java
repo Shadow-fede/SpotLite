@@ -45,6 +45,13 @@ public class LyricsView extends JComponent {
 
     private final Font font = Theme.font(Font.BOLD, 26);
     private final Font messageFont = Theme.font(Font.BOLD, 22);
+    /** Segno delle pause strumentali e font che lo sa disegnare (quello dell'app su Windows non ha "♪"). */
+    private static final String NOTE = "♪";
+    private final Font noteFont = pickNoteFont(font);
+
+    /** Altezza della sfumatura in alto e in basso: le righe entrano ed escono senza un taglio netto. */
+    private static final int FADE = 56;
+    private java.awt.image.BufferedImage buffer;
 
     public LyricsView() {
         setOpaque(false);
@@ -82,6 +89,15 @@ public class LyricsView extends JComponent {
     }
 
     public void setOnSeek(LongConsumer onSeek) { this.onSeek = onSeek; }
+
+    private static Font pickNoteFont(Font base) {
+        if (base.canDisplay('♪')) return base;
+        for (String family : new String[]{"Segoe UI Symbol", "Segoe UI", "Arial Unicode MS", "DejaVu Sans", Font.DIALOG}) {
+            Font f = new Font(family, base.getStyle(), base.getSize());
+            if (f.canDisplay('♪')) return f;
+        }
+        return null; // nessun font adatto: la pausa resta una riga vuota
+    }
 
     /** Mostra un messaggio al posto del testo (caricamento, non disponibile, ...). */
     public void showMessage(String msg) {
@@ -163,7 +179,7 @@ public class LyricsView extends JComponent {
         int y = 24;
         for (int i = 0; i < texts.size(); i++) {
             String t = texts.get(i);
-            List<String> parts = wrap(t.isBlank() ? (lyrics.isSynced() ? "♪" : "") : t, fm, Math.max(120, w));
+            List<String> parts = wrap(t.isBlank() ? (lyrics.isSynced() ? NOTE : "") : t, fm, Math.max(120, w));
             wrapped.add(parts);
             lineTop[i] = y;
             int h = t.isBlank() && !lyrics.isSynced() ? lh / 2 : parts.size() * lh;
@@ -226,8 +242,25 @@ public class LyricsView extends JComponent {
             return;
         }
         ensureLayout(g2);
-        g2.setFont(font);
-        FontMetrics fm = g2.getFontMetrics();
+        if (w <= 0 || h <= 0) {
+            g2.dispose();
+            return;
+        }
+        // Il testo si disegna su un'immagine trasparente, poi si sfumano i bordi alti e bassi
+        // Alla risoluzione reale dello schermo (scala di Windows 125%, 150%...), altrimenti il testo sarebbe sfocato
+        double sx = g2.getTransform().getScaleX(), sy = g2.getTransform().getScaleY();
+        int bw = Math.max(1, (int) Math.ceil(w * sx)), bh = Math.max(1, (int) Math.ceil(h * sy));
+        if (buffer == null || buffer.getWidth() != bw || buffer.getHeight() != bh) {
+            buffer = new java.awt.image.BufferedImage(bw, bh, java.awt.image.BufferedImage.TYPE_INT_ARGB);
+        }
+        Graphics2D b = buffer.createGraphics();
+        b.setComposite(AlphaComposite.Clear);
+        b.fillRect(0, 0, bw, bh);
+        b.setComposite(AlphaComposite.SrcOver);
+        b.scale(sx, sy);
+        Theme.hq(b);
+        b.setFont(font);
+        FontMetrics fm = b.getFontMetrics();
         int lh = fm.getHeight();
         boolean synced = lyrics.isSynced();
         for (int i = 0; i < texts.size(); i++) {
@@ -239,13 +272,31 @@ public class LyricsView extends JComponent {
             else if (i == hover) c = Theme.TEXT_2;
             else if (i < active) c = PAST;
             else c = Theme.TEXT_3;
-            g2.setColor(c);
+            b.setColor(c);
             int y = top + fm.getAscent();
             for (String part : wrapped.get(i)) {
-                g2.drawString(part, PAD_X, y);
+                if (NOTE.equals(part)) {
+                    if (noteFont != null) {
+                        b.setFont(noteFont);
+                        b.drawString(part, PAD_X, y);
+                        b.setFont(font);
+                    }
+                } else {
+                    b.drawString(part, PAD_X, y);
+                }
                 y += lh;
             }
         }
+        int fade = Math.min(FADE, h / 4);
+        if (fade > 0) {
+            b.setComposite(AlphaComposite.DstIn);
+            b.setPaint(new GradientPaint(0, 0, new Color(0, 0, 0, 0), 0, fade, Color.BLACK));
+            b.fillRect(0, 0, w, fade);
+            b.setPaint(new GradientPaint(0, h - fade, Color.BLACK, 0, h, new Color(0, 0, 0, 0)));
+            b.fillRect(0, h - fade, w, fade);
+        }
+        b.dispose();
+        g2.drawImage(buffer, 0, 0, w, h, null);
         g2.dispose();
     }
 }
