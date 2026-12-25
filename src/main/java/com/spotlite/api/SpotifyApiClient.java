@@ -1008,8 +1008,9 @@ public class SpotifyApiClient {
         return res.success();
     }
 
-    public boolean setRepeat(String accessToken, boolean state, String deviceId) {
-        String val = state ? "track" : "off";
+    /** state: "off", "context" (playlist/album) oppure "track" (singolo brano). */
+    public boolean setRepeat(String accessToken, String state, String deviceId) {
+        String val = state;
         logger.info("[PLAYER ACTION] Richiesta Repeat={} su device_id='{}'", val, deviceId);
         String url = "https://api.spotify.com/v1/me/player/repeat?state=" + val;
         if (deviceId != null && !deviceId.isBlank()) {
@@ -1035,7 +1036,7 @@ public class SpotifyApiClient {
             long durationMs,
             int volumePercent,
             boolean shuffle,
-            boolean repeat,
+            String repeatState,
             String deviceId,
             String deviceName,
             String imageUrl
@@ -1061,7 +1062,6 @@ public class SpotifyApiClient {
                     long progress = json.getLong("progress_ms", 0);
                     boolean shuffle = json.getBoolean("shuffle_state", false);
                     String repeatState = json.getString("repeat_state", "off");
-                    boolean repeat = !"off".equalsIgnoreCase(repeatState);
 
                     String devId = "";
                     String devName = "";
@@ -1097,7 +1097,7 @@ public class SpotifyApiClient {
                         // Episodi podcast: copertina dello show
                         String image = alb != null ? albumImage(alb, 600) : pickImage(item.getArray("images"), 600);
 
-                        return new PlaybackStatus(playing, progress, uri, name, artists, album, dur, vol, shuffle, repeat, devId, devName, image);
+                        return new PlaybackStatus(playing, progress, uri, name, artists, album, dur, vol, shuffle, repeatState, devId, devName, image);
                     }
                 }
             }
