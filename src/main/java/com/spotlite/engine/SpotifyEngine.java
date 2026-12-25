@@ -45,7 +45,7 @@ public class SpotifyEngine {
     private TrackInfo currentTrack = new TrackInfo();
     private int volume = 32768; // 0..65535
     private boolean shuffle = false;
-    private boolean repeat = false;
+    private String repeatMode = "off"; // "off", "context" o "track"
     private String activeDevice = "";
     private String activeDeviceId = "";
     private List<SpotifyDevice> availableDevices = new CopyOnWriteArrayList<>();
@@ -195,8 +195,8 @@ public class SpotifyEngine {
         return shuffle;
     }
 
-    public synchronized boolean isRepeat() {
-        return repeat;
+    public synchronized String getRepeatMode() {
+        return repeatMode;
     }
 
     public synchronized String getPendingAuthUrl() {
@@ -362,7 +362,7 @@ public class SpotifyEngine {
         }
 
         this.shuffle = status.shuffle();
-        this.repeat = status.repeat();
+        this.repeatMode = status.repeatState();
         int reportedVol = status.volumePercent();
         restoreSavedVolumeOnce(status, reportedVol, now);
         if (pendingVolumePct >= 0) {
@@ -702,14 +702,23 @@ public class SpotifyEngine {
         notifyListeners();
     }
 
-    public void setRepeat(boolean rep) {
-        logger.info("[ENGINE PLAYER] Impostazione repeat: {}", rep);
-        this.repeat = rep;
+    /** Passa al modo successivo: spento, playlist, brano. */
+    public void cycleRepeat() {
+        String mode;
+        synchronized (this) {
+            mode = switch (repeatMode) {
+                case "off" -> "context";
+                case "context" -> "track";
+                default -> "off";
+            };
+            repeatMode = mode;
+        }
+        logger.info("[ENGINE PLAYER] Impostazione repeat: {}", mode);
+        notifyListeners();
         String token = getAccessToken();
         if (token != null) {
-            apiClient.setRepeat(token, rep, activeDeviceId);
+            apiClient.setRepeat(token, mode, activeDeviceId);
         }
-        notifyListeners();
     }
 
     public PlayResult playTrack(SearchResultItem item) {

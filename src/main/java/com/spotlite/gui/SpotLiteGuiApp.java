@@ -485,11 +485,7 @@ public class SpotLiteGuiApp extends JFrame implements SpotifyEngine.EngineListen
         barNext = new Ui.IconButton(Icons.Type.NEXT, 34, 20, "Successivo (Ctrl+→)");
         barNext.addActionListener(e -> run(engine::next));
         barRepeat = new Ui.IconButton(Icons.Type.REPEAT, 34, 18, "Ripeti");
-        barRepeat.addActionListener(e -> {
-            boolean r = !engine.isRepeat();
-            barRepeat.setActive(r);
-            run(() -> engine.setRepeat(r));
-        });
+        barRepeat.addActionListener(e -> run(engine::cycleRepeat));
         for (Ui.IconButton b : new Ui.IconButton[]{barPrev, barNext}) b.setNormalColor(Theme.TEXT);
         controls.add(barShuffle);
         controls.add(barPrev);
@@ -2229,7 +2225,9 @@ public class SpotLiteGuiApp extends JFrame implements SpotifyEngine.EngineListen
         boolean playing = engine.getPlaybackState() == PlaybackState.PLAYING;
         barPlay.setPlaying(playing);
         barShuffle.setActive(engine.isShuffle());
-        barRepeat.setActive(engine.isRepeat());
+        String repeatMode = engine.getRepeatMode();
+        barRepeat.setActive(!"off".equals(repeatMode));
+        barRepeat.setAltType("track".equals(repeatMode) ? Icons.Type.REPEAT_ONE : null);
 
         if (hasTrack) {
             barTitle.setText(track.getTitle());

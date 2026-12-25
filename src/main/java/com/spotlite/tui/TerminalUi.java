@@ -85,8 +85,8 @@ public class TerminalUi implements SpotifyEngine.EngineListener {
             engine.setShuffle(!engine.isShuffle());
             System.out.println(GREEN + "Shuffle: " + engine.isShuffle() + RESET);
         } else if (input.equalsIgnoreCase("r") || input.equalsIgnoreCase("repeat")) {
-            engine.setRepeat(!engine.isRepeat());
-            System.out.println(GREEN + "Repeat: " + engine.isRepeat() + RESET);
+            engine.cycleRepeat();
+            System.out.println(GREEN + "Repeat: " + engine.getRepeatMode() + RESET);
         } else if (input.equals("+")) {
             int newVol = Math.min(65535, engine.getVolume() + 3276);
             engine.setVolume(newVol);
@@ -230,7 +230,7 @@ public class TerminalUi implements SpotifyEngine.EngineListener {
 
         int vol = (int) Math.round((engine.getVolume() / 65535.0) * 100);
         System.out.printf(GRAY + "Volume: %d%% | Shuffle: %s | Repeat: %s | RAM: %.1f MB | CPU: %.1f%%\n" + RESET,
-                vol, engine.isShuffle() ? "ON" : "OFF", engine.isRepeat() ? "ON" : "OFF",
+                vol, engine.isShuffle() ? "ON" : "OFF", engine.getRepeatMode(),
                 engine.getMonitor().getRamMb(), engine.getMonitor().getCpuPct());
         System.out.println(GREEN + "---------------------------------------------------------------" + RESET);
         System.out.println(GRAY + "Comandi: [p] Play/Pause | [n] Next | [prev] Prev | [+/-] Vol | [/testo] Cerca | [pl] Playlist | [dev] Dispositivi | [q] Esci" + RESET);
