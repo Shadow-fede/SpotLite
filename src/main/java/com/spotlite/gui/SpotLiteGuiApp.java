@@ -1,5 +1,6 @@
 package com.spotlite.gui;
 
+import com.spotlite.util.ScreenAwake;
 import com.spotlite.api.SpotifyApiClient;
 import com.spotlite.api.SpotifyApiException;
 import com.spotlite.config.AppConfig;
@@ -86,6 +87,7 @@ public class SpotLiteGuiApp extends JFrame implements SpotifyEngine.EngineListen
     // Testo del brano: scaricato solo quando la pagina "Testo" è visibile
     private final LyricsService lyricsService = new LyricsService(VERSION);
     private LyricsView lyricsView;
+    private final ScreenAwake screenAwake = new ScreenAwake();
     private JLabel lyricsTrack, lyricsStatus;
     private String lyricsShownKey = null;
     private int lyricsGeneration = 0;
@@ -207,6 +209,7 @@ public class SpotLiteGuiApp extends JFrame implements SpotifyEngine.EngineListen
         root.add(buildPlayerBar(), BorderLayout.SOUTH);
 
         installShortcuts(root);
+        addWindowStateListener(e -> updateScreenAwake());
         showPage("NOW");
 
         // Statistiche Wrapped aggiornate (ascolto registrato o sincronizzazione completata)
@@ -290,6 +293,13 @@ public class SpotLiteGuiApp extends JFrame implements SpotifyEngine.EngineListen
             case "LYRICS" -> loadLyricsForCurrent();
             default -> { }
         }
+        updateScreenAwake();
+    }
+
+    /** Come su Android: con il testo visibile lo schermo resta acceso (non a finestra ridotta a icona). */
+    private void updateScreenAwake() {
+        boolean minimized = (getExtendedState() & Frame.ICONIFIED) != 0;
+        screenAwake.set("LYRICS".equals(currentPage) && !minimized);
     }
 
     private void run(Runnable r) {
