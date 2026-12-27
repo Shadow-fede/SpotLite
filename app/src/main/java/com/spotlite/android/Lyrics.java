@@ -101,6 +101,8 @@ public record Lyrics(List<Line> lines, String plain, boolean instrumental, Strin
      */
     public static String cleanTitle(String title) {
         if (title == null) return "";
+        // Un demo può avere parole diverse dall'originale: il titolo resta intero
+        if (title.matches("(?is).*\\bdemo\\b.*")) return title.strip();
         String t = title.replaceAll("\\s*[(\\[](?i:feat|ft|with|prod|remaster|live|radio edit|version|mono|stereo|bonus)[^)\\]]*[)\\]]", "");
         t = t.replaceAll("\\s+-\\s+(?i:.*(remaster|live|version|edit|mix|mono|stereo|bonus|anniversary).*)$", "");
         return t.strip().isEmpty() ? title.strip() : t.strip();

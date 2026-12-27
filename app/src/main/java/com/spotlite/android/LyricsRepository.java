@@ -107,6 +107,7 @@ public final class LyricsRepository {
     private Lyrics load(String title, String artist, String album, long durationMs) throws Exception {
         String artist1 = Lyrics.primaryArtist(artist);
         String clean = Lyrics.cleanTitle(title);
+        Lyrics plainOnly = null; // testo senza tempi: si usa solo se la ricerca non trova di meglio
 
         // 1) Corrispondenza esatta: richiede titolo, artista, album e durata (±2 s)
         if (album != null && !album.isEmpty() && durationMs > 0) {
@@ -114,12 +115,20 @@ public final class LyricsRepository {
                     + "&album_name=" + enc(album) + "&duration=" + Math.round(durationMs / 1000.0));
             if (r.code == 200) {
                 Lyrics l = fromJson(new JSONObject(r.body));
-                if (!l.isEmpty()) return l;
+                if (l.isSynced() || l.instrumental()) return l;
+                if (!l.isEmpty()) plainOnly = l;
             }
         }
 
         // 2) Ricerca: candidato con testo sincronizzato e durata più vicina
-        Response s = get("/search?track_name=" + enc(clean) + "&artist_name=" + enc(artist1));
+        Response s;
+        try {
+            s = get("/search?track_name=" + enc(clean) + "&artist_name=" + enc(artist1));
+        } catch (IOException e) {
+            if (plainOnly != null) return plainOnly;
+            throw e;
+        }
+        if (s.code != 200 && plainOnly != null) return plainOnly;
         if (s.code >= 500) throw new IOException("LRCLIB HTTP " + s.code);
         if (s.code != 200) return Lyrics.NONE;
         JSONArray arr = new JSONArray(s.body);
@@ -140,6 +149,7 @@ public final class LyricsRepository {
                 best = c;
             }
         }
+        if (plainOnly != null && (best == null || str(best, "syncedLyrics").isEmpty())) return plainOnly;
         return best != null ? fromJson(best) : Lyrics.NONE;
     }
 
