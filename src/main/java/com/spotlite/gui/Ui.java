@@ -80,7 +80,8 @@ public final class Ui {
 
     public static JLabel label(String text, Font font, Color color) {
         JLabel l = new JLabel(text);
-        l.setFont(font);
+        l.setFont(Theme.fontFor(text, font));
+        l.addPropertyChangeListener("text", e -> l.setFont(Theme.fontFor(l.getText(), font)));
         l.setForeground(color);
         return l;
     }
