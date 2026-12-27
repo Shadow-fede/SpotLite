@@ -56,6 +56,12 @@ public final class Theme {
         return new Font(FAMILY, style, Math.round(size));
     }
 
+    /** base se sa disegnare tutto il testo, altrimenti il font logico Dialog (che copre kanji, hangul, ...). */
+    public static Font fontFor(String text, Font base) {
+        if (text == null || base.canDisplayUpTo(text) == -1) return base;
+        return new Font(Font.DIALOG, base.getStyle(), base.getSize());
+    }
+
     private static String pickFamily() {
         try {
             Set<String> available = new HashSet<>(Arrays.asList(

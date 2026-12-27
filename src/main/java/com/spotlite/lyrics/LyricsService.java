@@ -84,6 +84,7 @@ public final class LyricsService {
     private Lyrics load(String title, String artist, String album, long durationMs) {
         String artist1 = Lyrics.primaryArtist(artist);
         String clean = Lyrics.cleanTitle(title);
+        Lyrics plainOnly = null; // testo senza tempi: si usa solo se la ricerca non trova di meglio
         try {
             // 1) Corrispondenza esatta (titolo, artista, album, durata ±2 s): richiede tutti i campi
             if (album != null && !album.isBlank() && durationMs > 0) {
@@ -91,7 +92,8 @@ public final class LyricsService {
                         + "&album_name=" + enc(album) + "&duration=" + Math.round(durationMs / 1000.0));
                 if (r.statusCode() == 200) {
                     Lyrics l = fromJson(JsonHelper.parseObject(r.body()));
-                    if (l != null && !l.isEmpty()) return l;
+                    if (l != null && (l.isSynced() || l.instrumental())) return l;
+                    if (l != null && !l.isEmpty()) plainOnly = l;
                 } else if (r.statusCode() != 404) {
                     logger.warn("[LYRICS] LRCLIB /get ha risposto {}", r.statusCode());
                 }
@@ -99,9 +101,12 @@ public final class LyricsService {
 
             // 2) Ricerca: miglior candidato con testo sincronizzato e durata più vicina
             HttpResponse<String> s = get("/search?track_name=" + enc(clean) + "&artist_name=" + enc(artist1));
-            if (s.statusCode() != 200) return s.statusCode() >= 500 ? NETWORK_ERROR : Lyrics.NONE;
+            if (s.statusCode() != 200) {
+                if (plainOnly != null) return plainOnly;
+                return s.statusCode() >= 500 ? NETWORK_ERROR : Lyrics.NONE;
+            }
             JsonHelper.JsonArray arr = JsonHelper.parseArray(s.body());
-            if (arr == null) return Lyrics.NONE;
+            if (arr == null) return plainOnly != null ? plainOnly : Lyrics.NONE;
             JsonHelper.JsonObject best = null;
             double bestScore = Double.MAX_VALUE;
             for (Object o : arr) {
@@ -119,10 +124,11 @@ public final class LyricsService {
                 }
             }
             Lyrics l = fromJson(best);
+            if (plainOnly != null && (l == null || !l.isSynced())) return plainOnly;
             return l != null ? l : Lyrics.NONE;
         } catch (java.io.IOException e) {
             logger.warn("[LYRICS] Rete non disponibile: {}", e.getMessage());
-            return NETWORK_ERROR;
+            return plainOnly != null ? plainOnly : NETWORK_ERROR;
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             return NETWORK_ERROR;

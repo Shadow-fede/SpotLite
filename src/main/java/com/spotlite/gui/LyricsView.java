@@ -7,6 +7,7 @@ import java.awt.*;
 import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
 import java.awt.event.MouseWheelEvent;
+import java.text.BreakIterator;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.function.LongConsumer;
@@ -33,6 +34,7 @@ public class LyricsView extends JComponent {
 
     // Impaginazione: per ogni riga del testo, le righe visive (a capo) e la Y del suo inizio
     private final List<List<String>> wrapped = new ArrayList<>();
+    private Font[] lineFont = new Font[0];
     private int[] lineTop = new int[0];
     private int[] lineHeight = new int[0];
     private int contentHeight;
@@ -172,13 +174,15 @@ public class LyricsView extends JComponent {
         if (w == layoutWidth && wrapped.size() == texts.size()) return;
         layoutWidth = w;
         wrapped.clear();
-        FontMetrics fm = g2.getFontMetrics(font);
-        int lh = fm.getHeight();
+        lineFont = new Font[texts.size()];
         lineTop = new int[texts.size()];
         lineHeight = new int[texts.size()];
         int y = 24;
         for (int i = 0; i < texts.size(); i++) {
             String t = texts.get(i);
+            lineFont[i] = Theme.fontFor(t, font);
+            FontMetrics fm = g2.getFontMetrics(lineFont[i]);
+            int lh = fm.getHeight();
             List<String> parts = wrap(t.isBlank() ? (lyrics.isSynced() ? NOTE : "") : t, fm, Math.max(120, w));
             wrapped.add(parts);
             lineTop[i] = y;
@@ -199,19 +203,20 @@ public class LyricsView extends JComponent {
             out.add(text);
             return out;
         }
+        // BreakIterator va a capo anche nelle lingue senza spazi (giapponese, cinese)
+        BreakIterator breaks = BreakIterator.getLineInstance();
+        breaks.setText(text);
         StringBuilder line = new StringBuilder();
-        for (String word : text.split(" ")) {
-            String candidate = line.isEmpty() ? word : line + " " + word;
-            if (fm.stringWidth(candidate) <= width || line.isEmpty()) {
+        int start = breaks.first();
+        for (int end = breaks.next(); end != BreakIterator.DONE; start = end, end = breaks.next()) {
+            String piece = text.substring(start, end);
+            if (!line.isEmpty() && fm.stringWidth((line + piece).stripTrailing()) > width) {
+                out.add(line.toString().stripTrailing());
                 line.setLength(0);
-                line.append(candidate);
-            } else {
-                out.add(line.toString());
-                line.setLength(0);
-                line.append(word);
             }
+            line.append(piece);
         }
-        if (!line.isEmpty()) out.add(line.toString());
+        if (!line.isEmpty()) out.add(line.toString().stripTrailing());
         return out;
     }
 
@@ -273,13 +278,16 @@ public class LyricsView extends JComponent {
             else if (i < active) c = PAST;
             else c = Theme.TEXT_3;
             b.setColor(c);
+            b.setFont(lineFont[i]);
+            fm = b.getFontMetrics();
+            lh = fm.getHeight();
             int y = top + fm.getAscent();
             for (String part : wrapped.get(i)) {
                 if (NOTE.equals(part)) {
                     if (noteFont != null) {
                         b.setFont(noteFont);
                         b.drawString(part, PAD_X, y);
-                        b.setFont(font);
+                        b.setFont(lineFont[i]);
                     }
                 } else {
                     b.drawString(part, PAD_X, y);

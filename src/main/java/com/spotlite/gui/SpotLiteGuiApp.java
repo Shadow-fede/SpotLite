@@ -2125,9 +2125,12 @@ public class SpotLiteGuiApp extends JFrame implements SpotifyEngine.EngineListen
 
     private static void drawClipped(Graphics2D g2, String text, int x, int baseline, int maxWidth) {
         if (text == null) return;
+        Font base = g2.getFont();
+        g2.setFont(Theme.fontFor(text, base));
         FontMetrics fm = g2.getFontMetrics();
         if (fm.stringWidth(text) <= maxWidth) {
             g2.drawString(text, x, baseline);
+            g2.setFont(base);
             return;
         }
         String ell = "…";
@@ -2137,6 +2140,7 @@ public class SpotLiteGuiApp extends JFrame implements SpotifyEngine.EngineListen
             if (fm.stringWidth(text.substring(0, mid) + ell) <= maxWidth) lo = mid; else hi = mid - 1;
         }
         g2.drawString(text.substring(0, lo) + ell, x, baseline);
+        g2.setFont(base);
     }
 
     private static DocumentListener docListener(Runnable r) {
