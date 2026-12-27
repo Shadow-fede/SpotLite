@@ -49,7 +49,7 @@ import java.util.function.Supplier;
 public class SpotLiteGuiApp extends JFrame implements SpotifyEngine.EngineListener {
 
     private static final Logger logger = LogManager.getLogger(SpotLiteGuiApp.class);
-    private static final String VERSION = "1.0.3";
+    private static final String VERSION = "1.1.0";
 
     private final SpotifyEngine engine;
     private final ExecutorService actions = Executors.newSingleThreadExecutor(r -> {
